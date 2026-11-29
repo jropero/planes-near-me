@@ -18,7 +18,7 @@ const PLANES_STALE = 900;  // seconds a stale copy may be served while it is ref
 const META_TTL = 86400;    // seconds aircraft metadata is fresh
 const META_STALE = 604800; // metadata stays usable for a week when upstream fails
 const PLANES_BUDGET = 12;  // positions calls per minute
-const META_BUDGET = 30;    // metadata calls per minute
+const META_BUDGET = 60;    // metadata calls per minute (up to 3 attempts per plane)
 const PLANES_DAILY = 420;  // positions calls per day (headroom under 500/day)
 const TIMEOUT = 8;         // upstream timeout in seconds
 
@@ -192,9 +192,12 @@ function refresh(string $host, string $url, string $cache, string $budget, ?stri
         return;
     }
     [$status, $body] = fetch_json($host, $url);
-    if ($status >= 200 && $status < 300 && $body !== null && $body !== '' && json_decode($body) !== null) {
-        state_write($cache, $body, 0600);
-        return;
+    $json = $body !== null && $body !== '' ? json_decode($body) : null;
+    if (($status >= 200 && $status < 300) || ($status === 404 && $neg !== null)) {
+        if ($json !== null) {
+            state_write($cache, $body, 0600);
+            return;
+        }
     }
     if ($neg !== null) {
         neg_set($neg);

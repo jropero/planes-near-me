@@ -217,13 +217,16 @@ export const ADSB_API_DOCS = 'https://www.adsb.lol/docs/open-data/api';
 export const ADSB_PRIVACY = 'https://www.adsb.lol/docs/privacy-license';
 export const ODBL_LICENSE = 'https://opendatacommons.org/licenses/odbl/1.0/';
 
-async function getJson(url: string): Promise<unknown> {
+async function getJson(url: string, missingIsEmpty = false): Promise<unknown> {
   const res = await fetch(url, {
     headers: { Accept: 'application/json' },
     signal: AbortSignal.timeout(12_000),
     cache: 'no-store',
   });
-  if (!res.ok) throw new Error(`proxy HTTP ${res.status}`);
+  // adsbdb answers 404 with JSON for "unknown aircraft"; that is a completed lookup.
+  if (!res.ok && !(missingIsEmpty && res.status === 404)) {
+    throw new Error(`proxy HTTP ${res.status}`);
+  }
   return res.json();
 }
 
@@ -302,7 +305,7 @@ async function fetchMeta(
 ): Promise<unknown> {
   const extra = call ? `&call=${encodeURIComponent(call)}` : '';
   try {
-    return await getJson(`${API}?f=meta&kind=${kind}&q=${encodeURIComponent(q)}${extra}`);
+    return await getJson(`${API}?f=meta&kind=${kind}&q=${encodeURIComponent(q)}${extra}`, true);
   } catch {
     return null;
   }
@@ -312,13 +315,7 @@ const responseObject = (json: unknown) => record(record(json)?.response);
 const hasAircraft = (json: unknown) => record(responseObject(json)?.aircraft) !== null;
 const hasFlightroute = (json: unknown) => record(responseObject(json)?.flightroute) !== null;
 
-const needsFallback = (json: unknown, p: Plane) =>
-  !hasAircraft(json) &&
-  p.registration !== '' &&
-  p.registration.toLowerCase() !== p.hex.toLowerCase();
-
-const preferred = (primary: unknown, fallback: unknown, check: (v: unknown) => boolean) =>
-  check(primary) ? primary : fallback;
+type FoundMeta = { route: unknown; aircraft: unknown; completed: boolean };
 
 const parsed = (
   json: unknown,
@@ -326,27 +323,43 @@ const parsed = (
   parse: (v: unknown) => PlaneMeta,
 ): PlaneMeta => (json !== null && check(json) ? parse(json) : { at: Date.now() });
 
-// adsbdb's combined aircraft endpoint returns the aircraft and (with a callsign) the route in
-// one request. Some hexes are unknown there, so retry by registration before giving up.
+const attemptsFor = (p: Plane): { id: string; call: string }[] => {
+  const attempts = [{ id: p.hex, call: p.callsign }];
+  if (p.callsign) attempts.push({ id: p.hex, call: '' });
+  if (p.registration && p.registration.toLowerCase() !== p.hex.toLowerCase()) {
+    attempts.push({ id: p.registration, call: '' });
+  }
+  return attempts;
+};
+
+const absorb = (found: FoundMeta, json: unknown, call: string): boolean => {
+  if (hasFlightroute(json) && found.route === null) found.route = json;
+  if (hasAircraft(json) && found.aircraft === null) found.aircraft = json;
+  return found.aircraft !== null && (found.route !== null || call === '');
+};
+
+const metaFrom = (found: FoundMeta, p: Plane): PlaneMeta => ({
+  checked: true,
+  ...parsed(found.route, hasFlightroute, callMeta),
+  ...parsed(found.aircraft, hasAircraft, hexMeta),
+  ...(p.callsign ? { callsign: p.callsign } : {}),
+});
+
+// adsbdb's combined endpoint gives aircraft + route when it knows the callsign, but answers
+// 404 "unknown callsign" for many live flights. Retry without the callsign, then by registration,
+// so the operator and type still show up even when the route cannot be resolved.
 export async function loadPlaneMeta(
   p: Plane,
 ): Promise<{ hex: string; meta: PlaneMeta } | null> {
-  const primary = await fetchMeta('aircraft', p.hex, p.callsign);
-  const fallback = needsFallback(primary, p)
-    ? await fetchMeta('aircraft', p.registration, p.callsign)
-    : null;
-  if (primary === null && fallback === null) return null;
-  const routeJson = preferred(primary, fallback, hasFlightroute);
-  const aircraftJson = preferred(primary, fallback, hasAircraft);
-  return {
-    hex: p.hex,
-    meta: {
-      checked: true,
-      ...parsed(routeJson, hasFlightroute, callMeta),
-      ...parsed(aircraftJson, hasAircraft, hexMeta),
-      ...(p.callsign ? { callsign: p.callsign } : {}),
-    },
-  };
+  const found: FoundMeta = { route: null, aircraft: null, completed: false };
+  for (const attempt of attemptsFor(p)) {
+    const json = await fetchMeta('aircraft', attempt.id, attempt.call);
+    if (json === null) continue;
+    found.completed = true;
+    if (absorb(found, json, attempt.call)) break;
+  }
+  if (!found.completed) return null;
+  return { hex: p.hex, meta: metaFrom(found, p) };
 }
 
 console.assert(
