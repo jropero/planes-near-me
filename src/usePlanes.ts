@@ -44,14 +44,14 @@ export function usePlanes(active: boolean) {
   const metaRef = useRef(meta);
   const request = useRef('');
 
-  // A cached entry with an old version, or for another callsign, is stale and gets retried.
+  // A cached entry with an old version, or a different/new callsign, is stale and gets retried.
   const isFresh = useCallback((p: Plane) => {
     const cached = metaRef.current[p.hex];
     return (
       !!cached &&
-      cached.version === 5 &&
+      cached.version === 6 &&
       cached.checked === true &&
-      (!cached.callsign || !p.callsign || cached.callsign === p.callsign)
+      (p.callsign ? cached.callsign === p.callsign : !cached.callsign)
     );
   }, []);
 

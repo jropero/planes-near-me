@@ -5,7 +5,7 @@ A text-only “planes near me” PWA. React 19 + TypeScript on [Vite+](https://v
 ## Features
 
 - **Automatic location** on first load, plus a **near me** button in the bottom app bar (and in Settings) to retry.
-- **Text list** of aircraft in a 10 / 25 / 50 / 100 km radius, ordered by distance, altitude or callsign. Each row shows callsign, airline or route, distance, bearing and altitude.
+- **Text list** of aircraft in a 10 / 25 / 50 / 100 km radius, ordered by distance, altitude or callsign. Each row shows callsign, airline/route or registration, distance, bearing and altitude (raw ICAO types are only a last resort).
 - **Full details** on tap: airline, route, operator, country, aircraft type, registration, ICAO 24-bit hex, altitude, ground speed, track, climb rate, squawk, exact position, last seen and state. Tapping a row fetches its metadata straight away, even in a 100 km list. Links open FlightRadar24, adsb.lol, the Swiss aviation register for Swiss airframes, and a registration web search for other registrations in a new tab (nothing map-like is rendered in the app).
 - **Units switch** in Settings: metric (km, m, km/h, m/s) or aviation (nm, ft, kt, ft/min), remembered across reloads.
 - **Metro UI**: swipe between `planes` and `settings`; bottom app bar with round Fluent icons, tilt on press, turnstile transition, 20 Windows Phone accent colours, theme auto / light / dark. Selawik font and vendored Fluent icons.

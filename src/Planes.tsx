@@ -13,6 +13,7 @@ import {
   formatSpeed,
   formatTrack,
   fr24Url,
+  headlineFor,
   hhmm,
   lastSeen,
   registryLink,
@@ -138,9 +139,12 @@ function PlaneRow({
   onToggle: () => void;
 }) {
   const panelId = useId();
-  const route = meta?.origin && meta?.destination ? `${meta.origin} → ${meta.destination}` : '';
-  const headline = route || meta?.airline || p.type || 'unknown aircraft';
-  const detail = [p.callsign || 'no callsign', meta?.aircraft || p.type, p.registration]
+  const headline = headlineFor(p, meta);
+  const detail = [
+    p.callsign || 'no callsign',
+    meta?.aircraft || p.type,
+    meta?.registration || p.registration,
+  ]
     .filter(Boolean)
     .join(' · ');
   return (

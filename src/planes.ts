@@ -356,7 +356,12 @@ const routeMeta = (json: unknown): PlaneMeta =>
 const aircraftMeta = (json: unknown): PlaneMeta =>
   hasAdsAircraft(json) ? hexMeta(json) : hexdbAircraftMeta(json);
 
-type FoundMeta = { route: unknown; aircraft: unknown; completed: boolean };
+type FoundMeta = {
+  route: unknown;
+  aircraft: unknown;
+  altAircraft: unknown;
+  completed: boolean;
+};
 
 const parsed = (
   json: unknown,
@@ -364,10 +369,12 @@ const parsed = (
   parse: (v: unknown) => PlaneMeta,
 ): PlaneMeta => (json !== null && check(json) ? parse(json) : { at: Date.now() });
 
+const first = (...values: (string | undefined)[]): string => values.find(Boolean) ?? '';
+
 type MetaAttempt = { kind: MetaKind; id: string; call: string };
 
-// adsbdb is tried first; hexdb only fills what it misses. Each row stops as soon as it has
-// both halves, so a complete combined answer costs one request.
+// adsbdb is tried first; hexdb only fills what it misses. Each row stops once it has both
+// halves and an operator flag, so a complete combined answer costs one request.
 const attemptsFor = (p: Plane): MetaAttempt[] => {
   const attempts: MetaAttempt[] = [];
   if (p.callsign) {
@@ -397,15 +404,34 @@ const operatorFlag = (aircraft: unknown): string =>
   string(record(responseObject(aircraft)?.aircraft)?.registered_owner_operator_flag_code) ||
   string(record(aircraft)?.operator_flag_code);
 
-const derivedAttempts = (callsign: string, aircraft: unknown): MetaAttempt[] => {
-  const call = alternativeCall(callsign, operatorFlag(aircraft));
+const derivedAttempts = (
+  callsign: string,
+  aircraft: unknown,
+  altAircraft: unknown,
+): MetaAttempt[] => {
+  const flag = operatorFlag(aircraft) || operatorFlag(altAircraft);
+  const call = alternativeCall(callsign, flag);
   return call ? [{ kind: 'call', id: call, call: '' }] : [];
+};
+
+const storeAircraft = (found: FoundMeta, json: unknown): void => {
+  if (!hasAircraft(json)) return;
+  if (found.aircraft === null) {
+    found.aircraft = json;
+  } else if (found.altAircraft === null || operatorFlag(json) !== '') {
+    found.altAircraft = json;
+  }
+};
+
+const isComplete = (found: FoundMeta, needRoute: boolean): boolean => {
+  const flag = first(operatorFlag(found.aircraft), operatorFlag(found.altAircraft));
+  return found.aircraft !== null && (!needRoute || found.route !== null) && flag !== '';
 };
 
 const absorb = (found: FoundMeta, json: unknown, needRoute: boolean): boolean => {
   if (hasRoute(json) && found.route === null) found.route = json;
-  if (hasAircraft(json) && found.aircraft === null) found.aircraft = json;
-  return found.aircraft !== null && (!needRoute || found.route !== null);
+  storeAircraft(found, json);
+  return isComplete(found, needRoute);
 };
 
 const runAttempts = async (found: FoundMeta, attempts: MetaAttempt[]): Promise<void> => {
@@ -419,23 +445,43 @@ const runAttempts = async (found: FoundMeta, attempts: MetaAttempt[]): Promise<v
   }
 };
 
-const metaFrom = (found: FoundMeta, p: Plane): PlaneMeta => ({
-  version: 5,
-  checked: true,
-  ...parsed(found.route, hasRoute, routeMeta),
-  ...parsed(found.aircraft, hasAircraft, aircraftMeta),
-  ...(p.callsign ? { callsign: p.callsign } : {}),
-});
+const chooseOperator = (found: FoundMeta, primary: PlaneMeta, extra: PlaneMeta): string => {
+  // adsbdb can name only the leasing trust; hexdb's flagged operator is more useful then.
+  return operatorFlag(found.altAircraft) && !operatorFlag(found.aircraft)
+    ? first(extra.operator, primary.operator)
+    : first(primary.operator, extra.operator);
+};
+
+const metaFrom = (found: FoundMeta, p: Plane): PlaneMeta => {
+  const primary = parsed(found.aircraft, hasAircraft, aircraftMeta);
+  const extra = parsed(found.altAircraft, hasAircraft, aircraftMeta);
+  return {
+    version: 6,
+    checked: true,
+    ...parsed(found.route, hasRoute, routeMeta),
+    aircraft: first(primary.aircraft, extra.aircraft),
+    registration: first(primary.registration, extra.registration),
+    operator: chooseOperator(found, primary, extra),
+    country: first(primary.country, extra.country),
+    ...(p.callsign ? { callsign: p.callsign } : {}),
+  };
+};
 
 // The combined adsbdb answer is best. Standalone callsign, hex/registration, hexdb aircraft and
-// hexdb routes fill the gaps, then the airframe's operator code catches stale prefixes like KMM421.
+// hexdb routes fill the gaps; hexdb also supplies a flag when adsbdb only knows a leasing owner.
+// A last callsign retry with that flag catches stale prefixes like KMM421.
 export async function loadPlaneMeta(
   p: Plane,
 ): Promise<{ hex: string; meta: PlaneMeta } | null> {
-  const found: FoundMeta = { route: null, aircraft: null, completed: false };
+  const found: FoundMeta = {
+    route: null,
+    aircraft: null,
+    altAircraft: null,
+    completed: false,
+  };
   await runAttempts(found, attemptsFor(p));
   if (found.route === null) {
-    await runAttempts(found, derivedAttempts(p.callsign, found.aircraft));
+    await runAttempts(found, derivedAttempts(p.callsign, found.aircraft, found.altAircraft));
   }
   if (!found.completed) return null;
   return { hex: p.hex, meta: metaFrom(found, p) };
@@ -458,13 +504,33 @@ console.assert(
     hasRoute({ origin: { iata: 'ZRH' }, destination: { iata: 'CDG' } }) &&
     hasAircraft({ registration: 'G-EZUR' }) &&
     !hasAircraft({ response: 'unknown aircraft' }) &&
+    first('', 'AMC') === 'AMC' &&
+    first(undefined, '') === '' &&
     alternativeCall('KMM421', 'AMC') === 'AMC421' &&
     alternativeCall('SWR759G', 'SWR') === '' &&
     alternativeCall('TOM365', 'TOM') === '' &&
-    derivedAttempts('KMM421', {
-      response: { aircraft: { registered_owner_operator_flag_code: 'AMC' } },
-    })[0]?.id === 'AMC421' &&
-    derivedAttempts('KMM421', { operator_flag_code: 'AMC' })[0]?.id === 'AMC421',
+    derivedAttempts(
+      'KMM421',
+      { response: { aircraft: { registered_owner_operator_flag_code: 'AMC' } } },
+      null,
+    )[0]?.id === 'AMC421' &&
+    derivedAttempts('KMM421', null, { operator_flag_code: 'AMC' })[0]?.id === 'AMC421' &&
+    !operatorFlag({ response: { aircraft: { registered_owner_operator_flag_code: null } } }) &&
+    metaFrom(
+      {
+        route: null,
+        aircraft: {
+          response: { aircraft: { registration: 'EI-MGL', registered_owner: 'A trust' } },
+        },
+        altAircraft: {
+          registration: 'EI-MGL',
+          registered_owner: 'MIAT Mongolian Airlines',
+          operator_flag_code: 'MGL',
+        },
+        completed: true,
+      },
+      {} as Plane,
+    ).operator === 'MIAT Mongolian Airlines',
   'meta parsers',
 );
 
@@ -505,6 +571,19 @@ export const fr24Url = (p: Plane, registration = p.registration): string => {
 export const adsbUrl = (p: Plane): string =>
   /^[0-9a-f]{6}$/.test(p.hex) ? `${ADSB_HOME}?hex=${p.hex}` : ADSB_HOME;
 
+// Prefer an identified airline, route or registration over a bare ICAO type code in the list.
+export const headlineFor = (p: Plane, meta?: PlaneMeta): string => {
+  if (meta?.origin && meta?.destination) return `${meta.origin} → ${meta.destination}`;
+  return (
+    meta?.airline ||
+    meta?.registration ||
+    meta?.operator ||
+    p.registration ||
+    p.type ||
+    'unknown aircraft'
+  );
+};
+
 // Swiss addresses are 4B0000-4B7FFF; HB registrations can be opened directly on the register.
 // An unknown airframe still gets the search form, where a type or operator can be looked up.
 export const isSwissPlane = (p: Plane, registration = p.registration): boolean =>
@@ -540,6 +619,15 @@ console.assert(
       'https://swisscarinfo.ch/en/aviation/HB-JDJ' &&
     registryLink({ hex: '44042f' } as Plane, 'OE-IUD')?.label === 'registration search' &&
     registryLink({ hex: '8005ee' } as Plane, '') === null &&
-    registrationSearchUrl('OE-IUD') === `${REG_SEARCH}${encodeURIComponent('OE-IUD aircraft')}`,
+    registrationSearchUrl('OE-IUD') ===
+      `${REG_SEARCH}${encodeURIComponent('OE-IUD aircraft')}` &&
+    headlineFor({ hex: '4caa15', type: 'B789' } as Plane, { at: 0, registration: 'EI-MGL' }) ===
+      'EI-MGL' &&
+    headlineFor({ hex: '44042f', type: 'A21N' } as Plane, {
+      at: 0,
+      airline: 'easyJet Europe',
+      origin: 'BSL',
+      destination: 'BER',
+    }) === 'BSL → BER',
   'registry links',
 );
