@@ -21,7 +21,7 @@ import {
 } from './planes.ts';
 import { loadJson, saveJson } from './storage.ts';
 
-const META_LIMIT = 12; // lookups per refresh; cached planes are skipped, so the queue rotates.
+const META_LIMIT = 16; // lookups per refresh; cached planes are skipped, so the queue rotates.
 
 export function usePlanes(active: boolean) {
   const [initial] = useState(loadSnapshot);
@@ -49,7 +49,7 @@ export function usePlanes(active: boolean) {
     const cached = metaRef.current[p.hex];
     return (
       !!cached &&
-      cached.version === 4 &&
+      cached.version === 5 &&
       cached.checked === true &&
       (!cached.callsign || !p.callsign || cached.callsign === p.callsign)
     );

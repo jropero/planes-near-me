@@ -1,10 +1,12 @@
 <?php
-// Tiny whitelist proxy for adsb.lol (no CORS header) and adsbdb.com (metadata).
+// Tiny whitelist proxy for adsb.lol (no CORS header), adsbdb.com and hexdb.io (metadata).
 //   ?f=planes&lat=47.5596&lon=7.5886&dist=14   ADS-B positions, dist in nautical miles, cached 5 min.
-//   ?f=meta&kind=aircraft&q=4b1a29&call=EZS27KJ  aircraft + airline + route in one call.
-//   ?f=meta&kind=aircraft&q=G-EZUR            aircraft + owner by registration (fallback).
-//   ?f=meta&kind=call&q=EZS27KJ               airline + route only, cached 24 h.
-//   ?f=meta&kind=hex&q=4b1a29                 aircraft + owner only, cached 24 h.
+//   ?f=meta&kind=aircraft&q=4b1a29&call=EZS27KJ  adsbdb aircraft + airline + route in one call.
+//   ?f=meta&kind=aircraft&q=G-EZUR            adsbdb aircraft + owner by registration (fallback).
+//   ?f=meta&kind=call&q=EZS27KJ               adsbdb airline + route only, cached 24 h.
+//   ?f=meta&kind=hex&q=4b1a29                 adsbdb aircraft + owner only, cached 24 h.
+//   ?f=meta&kind=hexdb&q=4b1a29               hexdb aircraft details, cached 24 h.
+//   ?f=meta&kind=route&q=EZS27KJ              hexdb origin/destination, cached 24 h.
 // No API key: the anonymous adsb.lol quota is 500 requests/day/IP. A 5 min cache per
 // ~1 km cell plus a daily budget keeps a 60 s client refresh well below it.
 // Same pattern as madrid-transit/public/rt.php: stale-while-revalidate with X-Data-Age,
@@ -18,7 +20,7 @@ const PLANES_STALE = 900;  // seconds a stale copy may be served while it is ref
 const META_TTL = 86400;    // seconds aircraft metadata is fresh
 const META_STALE = 604800; // metadata stays usable for a week when upstream fails
 const PLANES_BUDGET = 12;  // positions calls per minute
-const META_BUDGET = 60;    // metadata calls per minute (up to 3 attempts per plane)
+const META_BUDGET = 90;    // metadata calls per minute (two sources, fallbacks stop early)
 const PLANES_DAILY = 420;  // positions calls per day (headroom under 500/day)
 const TIMEOUT = 8;         // upstream timeout in seconds
 
@@ -286,13 +288,13 @@ if ($f === 'planes') {
     $kind = $_GET['kind'] ?? '';
     $q = $_GET['q'] ?? '';
     $call = $_GET['call'] ?? '';
-    if (!is_string($kind) || !is_string($q) || !is_string($call)
-        || !in_array($kind, ['call', 'hex', 'aircraft'], true)) {
+    $kinds = ['call', 'hex', 'aircraft', 'hexdb', 'route'];
+    if (!is_string($kind) || !is_string($q) || !is_string($call) || !in_array($kind, $kinds, true)) {
         fail(400, 'bad metadata query');
     }
-    if ($kind === 'call') {
+    if ($kind === 'call' || $kind === 'route') {
         $valid = preg_match('/^[a-z0-9]{2,12}\z/i', $q) === 1;
-    } elseif ($kind === 'hex') {
+    } elseif ($kind === 'hex' || $kind === 'hexdb') {
         $valid = preg_match('/^[0-9a-f]{6}\z/i', $q) === 1;
     } else {
         $valid = preg_match('/^(?:[0-9a-f]{6}|[a-z0-9-]{2,12})\z/i', $q) === 1;
@@ -300,18 +302,32 @@ if ($f === 'planes') {
     if (!$valid || ($call !== '' && preg_match('/^[a-z0-9]{2,12}\z/i', $call) !== 1)) {
         fail(400, 'bad metadata query');
     }
-    $host = 'https://api.adsbdb.com/';
-    if ($kind === 'call') {
-        $slug = 'callsign/' . strtoupper($q);
+    if ($call !== '' && $kind !== 'aircraft') {
+        fail(400, 'bad metadata query');
+    }
+    $attribution = 'adsbdb.com; hexdb.io; PlaneBase/PlanePlotter, Jim Mason, '
+        . 'Steve Hibberd, ip2location, Airport-Data';
+    $adsbdb = 'https://api.adsbdb.com/';
+    $hexdb = 'https://hexdb.io/';
+    if ($kind === 'hexdb') {
+        $host = $hexdb;
+        $url = $host . 'api/v2/aircraft/' . strtoupper($q);
+    } elseif ($kind === 'route') {
+        $host = $hexdb;
+        $url = $host . 'api/v2/routes/' . strtoupper($q);
+    } elseif ($kind === 'call') {
+        $host = $adsbdb;
+        $url = $host . 'v0/callsign/' . strtoupper($q);
     } else {
+        $host = $adsbdb;
         // adsbdb accepts either a 24-bit hex or a registration; lowercase hex, upper registration.
         $id = preg_match('/^[0-9a-f]{6}\z/i', $q) === 1 ? strtolower($q) : strtoupper($q);
         $slug = 'aircraft/' . $id;
         if ($call !== '') {
             $slug .= '?callsign=' . strtoupper($call);
         }
+        $url = $host . 'v0/' . $slug;
     }
-    $url = $host . 'v0/' . $slug;
     $key = strtolower($q) . ($call !== '' ? '-' . strtolower($call) : '');
     $cache = state_file('meta-' . $kind . '-' . $key . '.json');
     $ttl = META_TTL;

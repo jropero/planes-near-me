@@ -2,7 +2,9 @@ import { useId } from 'react';
 import AppBar from './AppBar.tsx';
 import RefreshBar from './RefreshBar.tsx';
 import {
+  ADSBDB_HOME,
   ADSB_HOME,
+  HEXDB_HOME,
   ODBL_LICENSE,
   adsbUrl,
   formatAltitude,
@@ -12,8 +14,10 @@ import {
   formatTrack,
   fr24Url,
   hhmm,
+  isSwissPlane,
   lastSeen,
   sortPlanes,
+  swissRegisterUrl,
   type Plane,
   type PlaneMeta,
   type SortMode,
@@ -74,6 +78,7 @@ function PlaneDetails({
   units: PlanesApi['units'];
 }) {
   const route = meta?.origin && meta?.destination ? `${meta.origin} → ${meta.destination}` : '';
+  const registration = meta?.registration || p.registration;
   return (
     <section className="plane-details" aria-label={`Details for ${p.callsign || p.hex}`}>
       <Facts
@@ -84,7 +89,7 @@ function PlaneDetails({
           ['operator', meta?.operator ?? '—'],
           ['country', meta?.country ?? '—'],
           ['aircraft', meta?.aircraft || p.type || '—'],
-          ['registration', meta?.registration || p.registration || '—'],
+          ['registration', registration || '—'],
           ['icao 24-bit', p.hex.toUpperCase()],
           ['altitude', formatAltitude(p.altitudeFt, units)],
           ['speed', formatSpeed(p.groundSpeedKt, units)],
@@ -99,17 +104,25 @@ function PlaneDetails({
         ]}
       />
       <p className="links">
-        <a
-          href={fr24Url(p, meta?.registration || p.registration)}
-          target="_blank"
-          rel="noopener noreferrer"
-        >
+        <a href={fr24Url(p, registration)} target="_blank" rel="noopener noreferrer">
           flightradar24
         </a>
         {' · '}
         <a href={adsbUrl(p)} target="_blank" rel="noopener noreferrer">
           adsb.lol
         </a>
+        {isSwissPlane(p, registration) && (
+          <>
+            {' · '}
+            <a
+              href={swissRegisterUrl(p, registration)}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              swiss register
+            </a>
+          </>
+        )}
       </p>
     </section>
   );
@@ -222,6 +235,14 @@ export default function Planes({ api, active }: { api: PlanesApi; active: boolea
         , available under the{' '}
         <a href={ODBL_LICENSE} target="_blank" rel="noopener noreferrer">
           Open Database License (ODbL)
+        </a>
+        . Airline, route and aircraft details:{' '}
+        <a href={ADSBDB_HOME} target="_blank" rel="noopener noreferrer">
+          adsbdb.com
+        </a>{' '}
+        and{' '}
+        <a href={HEXDB_HOME} target="_blank" rel="noopener noreferrer">
+          hexdb.io
         </a>
         . Data is provided as is and may be delayed or wrong.
       </p>

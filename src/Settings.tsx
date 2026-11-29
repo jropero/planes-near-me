@@ -1,9 +1,11 @@
 import { useState } from 'react';
 import { ACCENTS, applyAccent, loadAccent, type AccentName } from './accent.ts';
 import {
+  ADSBDB_HOME,
   ADSB_API_DOCS,
   ADSB_HOME,
   ADSB_PRIVACY,
+  HEXDB_HOME,
   ODBL_LICENSE,
   formatDistance,
   RADII,
@@ -102,8 +104,12 @@ export default function Settings({ api }: { api: PlanesApi }) {
           Open Database License (ODbL)
         </a>
         . Live data may be delayed or wrong. Airline, route and aircraft details:{' '}
-        <a href="https://www.adsbdb.com/" target="_blank" rel="noopener noreferrer">
+        <a href={ADSBDB_HOME} target="_blank" rel="noopener noreferrer">
           adsbdb.com
+        </a>{' '}
+        and{' '}
+        <a href={HEXDB_HOME} target="_blank" rel="noopener noreferrer">
+          hexdb.io
         </a>
         . Type: Selawik (SIL OFL). Icons: Fluent UI System Icons (MIT).
       </p>

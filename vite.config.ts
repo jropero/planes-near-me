@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite-plus';
 import react from '@vitejs/plugin-react';
 
-// Dev stand-ins for public/rt.php: same URLs as production, straight to the two upstreams.
+// Dev stand-ins for public/rt.php: same URLs as production, straight to the upstream APIs.
 // The PHP proxy is what enforces caching and quotas in production.
 const coarseCoord = (value: string) => (Math.round(Number(value) * 100) / 100).toString();
 
@@ -26,8 +26,8 @@ const aircraftId = (value: string) =>
   /^[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : value.toUpperCase();
 
 const validValue = (kind: string, value: string) => {
-  if (kind === 'call') return validCall(value);
-  if (kind === 'hex') return /^[0-9a-f]{6}$/i.test(value);
+  if (kind === 'call' || kind === 'route') return validCall(value);
+  if (kind === 'hex' || kind === 'hexdb') return /^[0-9a-f]{6}$/i.test(value);
   return /^(?:[0-9a-f]{6}|[a-z0-9-]{2,12})$/i.test(value);
 };
 
@@ -36,8 +36,17 @@ const metaParams = (path: string) => {
   const kind = q.get('kind');
   const value = q.get('q') ?? '';
   const call = q.get('call') ?? '';
-  if (kind !== 'call' && kind !== 'hex' && kind !== 'aircraft') return null;
+  if (
+    kind !== 'call' &&
+    kind !== 'hex' &&
+    kind !== 'aircraft' &&
+    kind !== 'hexdb' &&
+    kind !== 'route'
+  ) {
+    return null;
+  }
   if (!validValue(kind, value) || (call !== '' && !validCall(call))) return null;
+  if (call !== '' && kind !== 'aircraft') return null;
   return { kind, value, call };
 };
 
@@ -54,6 +63,17 @@ export default defineConfig({
         rewrite: path => {
           const p = planesParams(path)!;
           return `/v2/lat/${coarseCoord(p.lat)}/lon/${coarseCoord(p.lon)}/dist/${p.dist}`;
+        },
+      },
+      '^/p/rt\\.php\\?f=meta&kind=(?:hexdb|route)(&|$)': {
+        target: 'https://hexdb.io',
+        changeOrigin: true,
+        bypass: req => (metaParams(req.url ?? '') ? undefined : false),
+        rewrite: path => {
+          const p = metaParams(path)!;
+          return p.kind === 'hexdb'
+            ? `/api/v2/aircraft/${p.value.toUpperCase()}`
+            : `/api/v2/routes/${p.value.toUpperCase()}`;
         },
       },
       '^/p/rt\\.php\\?f=meta(&|$)': {
