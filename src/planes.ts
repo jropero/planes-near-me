@@ -1,0 +1,364 @@
+// Pure parsing, maths and formatting for the planes list, plus the small client for rt.php.
+import { loadJson, saveJson } from './storage.ts';
+
+export type Coords = { lat: number; lon: number };
+export type Units = 'metric' | 'aviation';
+export type SortMode = 'distance' | 'altitude' | 'callsign';
+
+export type Plane = {
+  hex: string;
+  callsign: string;
+  registration: string;
+  type: string;
+  lat: number;
+  lon: number;
+  distanceKm: number;
+  bearing: number;
+  altitudeFt: number | null;
+  groundSpeedKt: number | null;
+  track: number | null;
+  verticalFpm: number | null;
+  squawk: string;
+  seen: number;
+  onGround: boolean;
+  alert: boolean;
+};
+
+export type PlaneMeta = {
+  at: number;
+  airline?: string;
+  origin?: string;
+  destination?: string;
+  aircraft?: string;
+  operator?: string;
+  country?: string;
+};
+
+export type Snapshot = { at: number; coords: Coords; radiusKm: number; planes: Plane[] };
+
+export const RADII = [10, 25, 50, 100] as const;
+export const parseRadius = (v: unknown): number =>
+  typeof v === 'number' && RADII.some(r => r === v) ? v : 25;
+
+export const parseUnits = (v: unknown): Units => (v === 'aviation' ? 'aviation' : 'metric');
+export const parseSort = (v: unknown): SortMode =>
+  v === 'altitude' || v === 'callsign' ? v : 'distance';
+
+export const validCoords = (v: unknown): Coords | null => {
+  const o = record(v);
+  if (!o) return null;
+  const lat = number(o.lat);
+  const lon = number(o.lon);
+  return lat !== null && lon !== null ? { lat, lon } : null;
+};
+
+const record = (v: unknown): Record<string, unknown> | null =>
+  typeof v === 'object' && v !== null && !Array.isArray(v)
+    ? (v as Record<string, unknown>)
+    : null;
+
+const number = (v: unknown): number | null =>
+  typeof v === 'number' && Number.isFinite(v) ? v : null;
+
+const string = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+
+const rad = (deg: number) => (deg * Math.PI) / 180;
+
+// Great-circle distance in km; the feed gives distances in nautical miles, but we always recompute.
+export function distanceKm(a: Coords, b: Coords): number {
+  const dLat = rad(b.lat - a.lat);
+  const dLon = rad(b.lon - a.lon);
+  const h =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLon / 2) ** 2;
+  return 6371.0088 * 2 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+// Initial course from a to b, 0 = north, clockwise.
+export function bearing(a: Coords, b: Coords): number {
+  const dLon = rad(b.lon - a.lon);
+  const y = Math.sin(dLon) * Math.cos(rad(b.lat));
+  const x =
+    Math.cos(rad(a.lat)) * Math.sin(rad(b.lat)) -
+    Math.sin(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.cos(dLon);
+  return (Math.atan2(y, x) * 180) / Math.PI + 360;
+}
+
+const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;
+export const compass = (deg: number): string => COMPASS[Math.round(deg / 45) % 8];
+
+console.assert(
+  Math.abs(distanceKm({ lat: 0, lon: 0 }, { lat: 0, lon: 1 }) - 111.195) < 0.1,
+  'distanceKm',
+);
+console.assert(
+  Math.abs(bearing({ lat: 0, lon: 0 }, { lat: 1, lon: 0 })) < 0.01 &&
+    Math.abs(bearing({ lat: 0, lon: 0 }, { lat: 0, lon: 1 }) - 90) < 0.01,
+  'bearing',
+);
+console.assert(compass(350) === 'N' && compass(90) === 'E' && compass(225) === 'SW', 'compass');
+
+export function parsePlanes(json: unknown, here: Coords): Plane[] {
+  const ac = record(json)?.ac;
+  if (!Array.isArray(ac)) return [];
+  return ac.flatMap((raw: unknown) => {
+    const a = record(raw);
+    if (!a) return [];
+    const lat = number(a.lat);
+    const lon = number(a.lon);
+    const hex = string(a.hex).toLowerCase();
+    if (lat === null || lon === null || hex === '') return [];
+    const pos = { lat, lon };
+    const baro = a.alt_baro;
+    return [
+      {
+        hex,
+        callsign: string(a.flight).toUpperCase(),
+        registration: string(a.r).toUpperCase(),
+        type: string(a.t).toUpperCase(),
+        lat,
+        lon,
+        distanceKm: distanceKm(here, pos),
+        bearing: ((bearing(here, pos) % 360) + 360) % 360,
+        altitudeFt: baro === 'ground' ? 0 : number(baro),
+        groundSpeedKt: number(a.gs),
+        track: number(a.track),
+        verticalFpm: number(a.baro_rate),
+        squawk: string(a.squawk),
+        seen: number(a.seen) ?? 0,
+        onGround: baro === 'ground',
+        alert: number(a.alert) === 1,
+      },
+    ];
+  });
+}
+
+console.assert(
+  parsePlanes(
+    { ac: [{ hex: '4b1a29', flight: 'EZS27KJ ', lat: 47.5, lon: 7.5, alt_baro: 'ground' }] },
+    { lat: 47.5, lon: 7.6 },
+  )[0]?.callsign === 'EZS27KJ',
+  'parsePlanes',
+);
+
+// A cached list was measured from another position: redo the geometry for the current one.
+export const withCoords = (list: Plane[], here: Coords): Plane[] =>
+  list.map(p => ({
+    ...p,
+    distanceKm: distanceKm(here, { lat: p.lat, lon: p.lon }),
+    bearing: ((bearing(here, { lat: p.lat, lon: p.lon }) % 360) + 360) % 360,
+  }));
+
+export function sortPlanes(list: Plane[], mode: SortMode): Plane[] {
+  const sorted = [...list];
+  if (mode === 'callsign')
+    return sorted.sort((a, b) =>
+      (a.callsign || a.hex).localeCompare(b.callsign || b.hex, undefined, { numeric: true }),
+    );
+  if (mode === 'altitude')
+    return sorted.sort(
+      (a, b) => (b.altitudeFt ?? -1) - (a.altitudeFt ?? -1) || a.distanceKm - b.distanceKm,
+    );
+  return sorted.sort((a, b) => a.distanceKm - b.distanceKm);
+}
+
+export const hhmm = (d: Date) =>
+  d.toLocaleTimeString('de-CH', { hour: '2-digit', minute: '2-digit', hour12: false });
+
+const metricDistance = (km: number): string =>
+  km < 10 ? `${km.toFixed(1)} km` : `${Math.round(km)} km`;
+
+export const formatDistance = (km: number, units: Units): string =>
+  units === 'aviation' ? `${Math.round(km / 1.852)} nm` : metricDistance(km);
+
+export const formatAltitude = (ft: number | null, units: Units): string => {
+  if (ft === null) return '—';
+  return units === 'aviation'
+    ? `${Math.round(ft).toLocaleString('en-US')} ft`
+    : `${Math.round((ft * 0.3048) / 10) * 10} m`;
+};
+
+export const formatSpeed = (kt: number | null, units: Units): string => {
+  if (kt === null) return '—';
+  return units === 'aviation'
+    ? `${Math.round(kt)} kt`
+    : `${Math.round(kt * 1.852).toLocaleString('en-US')} km/h`;
+};
+
+export const formatRate = (fpm: number | null, units: Units): string => {
+  if (fpm === null) return '—';
+  return units === 'aviation'
+    ? `${Math.round(fpm)} ft/min`
+    : `${(fpm * 0.00508).toFixed(1)} m/s`;
+};
+
+export const formatTrack = (deg: number | null): string =>
+  deg === null ? '—' : `${Math.round(deg)}° ${compass(deg)}`;
+
+export const lastSeen = (seconds: number): string =>
+  seconds < 2 ? 'live' : `${Math.round(seconds)} s ago`;
+
+console.assert(
+  formatAltitude(1000, 'metric') === '300 m' &&
+    formatSpeed(100, 'aviation') === '100 kt' &&
+    formatRate(0, 'metric') === '0.0 m/s' &&
+    formatTrack(90) === '90° E',
+  'formatters',
+);
+
+const API = `${import.meta.env.BASE_URL}rt.php`;
+
+// Attribution and privacy links are shared by the list footer, settings and the external link.
+export const ADSB_HOME = 'https://www.adsb.lol/';
+export const ADSB_API_DOCS = 'https://www.adsb.lol/docs/open-data/api';
+export const ADSB_PRIVACY = 'https://www.adsb.lol/docs/privacy-license';
+export const ODBL_LICENSE = 'https://opendatacommons.org/licenses/odbl/1.0/';
+
+async function getJson(url: string): Promise<unknown> {
+  const res = await fetch(url, {
+    headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(12_000),
+    cache: 'no-store',
+  });
+  if (!res.ok) throw new Error(`proxy HTTP ${res.status}`);
+  return res.json();
+}
+
+// rt.php rounds the coordinates and validates dist (nautical miles, as adsb.lol expects).
+export async function fetchPlanes(here: Coords, radiusKm: number): Promise<Plane[]> {
+  const dist = Math.max(1, Math.ceil(radiusKm / 1.852));
+  const url = `${API}?f=planes&lat=${here.lat.toFixed(4)}&lon=${here.lon.toFixed(4)}&dist=${dist}`;
+  return parsePlanes(await getJson(url), here);
+}
+
+const META_KEY = 'meta';
+const META_TTL = 24 * 60 * 60 * 1000;
+
+export function loadMetaMap(): Record<string, PlaneMeta> {
+  const raw = record(loadJson<unknown>(META_KEY, {}));
+  if (!raw) return {};
+  return Object.fromEntries(
+    Object.entries(raw).flatMap(([hex, value]) => {
+      const meta = record(value);
+      const at = meta && number(meta.at);
+      return meta && at !== null && Date.now() - at < META_TTL
+        ? [[hex, value as PlaneMeta]]
+        : [];
+    }),
+  );
+}
+
+export function saveMetaMap(map: Record<string, PlaneMeta>) {
+  saveJson(META_KEY, map);
+}
+
+const airport = (v: unknown): string => {
+  const a = record(v);
+  if (!a) return '';
+  return [string(a.iata_code) || string(a.icao_code), string(a.municipality) || string(a.name)]
+    .filter(Boolean)
+    .join(' ');
+};
+
+function callMeta(json: unknown): PlaneMeta {
+  const route = record(record(record(json)?.response)?.flightroute);
+  if (!route) return { at: Date.now() };
+  const airline = string(record(route.airline)?.name);
+  const origin = airport(route.origin);
+  const destination = airport(route.destination);
+  return {
+    at: Date.now(),
+    ...(airline ? { airline } : {}),
+    ...(origin ? { origin } : {}),
+    ...(destination ? { destination } : {}),
+  };
+}
+
+function hexMeta(json: unknown): PlaneMeta {
+  const aircraft = record(record(record(json)?.response)?.aircraft);
+  if (!aircraft) return { at: Date.now() };
+  const type = string(aircraft.type);
+  const manufacturer = string(aircraft.manufacturer);
+  const operator =
+    string(aircraft.registered_owner) || string(aircraft.registered_owner_country_name);
+  const country = string(aircraft.registered_owner_country_name);
+  return {
+    at: Date.now(),
+    ...(type ? { aircraft: [manufacturer, type].filter(Boolean).join(' ') } : {}),
+    ...(operator ? { operator } : {}),
+    ...(country ? { country } : {}),
+  };
+}
+
+async function fetchMeta(kind: 'call' | 'hex', q: string): Promise<unknown> {
+  try {
+    return await getJson(`${API}?f=meta&kind=${kind}&q=${encodeURIComponent(q)}`);
+  } catch {
+    return null;
+  }
+}
+
+// One callsign lookup (airline + route) and one hex lookup (aircraft + owner), both cached 24 h.
+export async function loadPlaneMeta(
+  p: Plane,
+): Promise<{ hex: string; meta: PlaneMeta } | null> {
+  const [call, air] = await Promise.all([
+    p.callsign ? fetchMeta('call', p.callsign) : Promise.resolve(null),
+    fetchMeta('hex', p.hex),
+  ]);
+  if (call === null && air === null) return null;
+  return {
+    hex: p.hex,
+    meta: {
+      at: Date.now(),
+      ...(call ? callMeta(call) : {}),
+      ...(air ? hexMeta(air) : {}),
+    },
+  };
+}
+
+console.assert(
+  callMeta({
+    response: { flightroute: { airline: { name: 'Easyjet' }, origin: { iata_code: 'ATH' } } },
+  }).airline === 'Easyjet' &&
+    hexMeta({ response: { aircraft: { type: 'A320', manufacturer: 'Airbus' } } }).aircraft ===
+      'Airbus A320',
+  'meta parsers',
+);
+
+const SNAPSHOT_KEY = 'cache:planes';
+
+export function loadSnapshot(): Snapshot | null {
+  const snap = record(loadJson<unknown>(SNAPSHOT_KEY, null));
+  const coords = validCoords(snap?.coords);
+  const at = snap && number(snap.at);
+  if (!snap || !coords || at === null || !Array.isArray(snap.planes)) return null;
+  const planes = snap.planes.flatMap((v: unknown) => {
+    const p = record(v);
+    return p && typeof p.hex === 'string' && validCoords(p) ? [v as Plane] : [];
+  });
+  return {
+    at,
+    coords,
+    radiusKm: parseRadius(snap.radiusKm),
+    planes: withCoords(planes, coords),
+  };
+}
+
+export function saveSnapshot(snap: Snapshot) {
+  saveJson(SNAPSHOT_KEY, snap);
+}
+
+// Text-only shortcuts; no map or chart is rendered in the app itself.
+export const fr24Url = (p: Plane): string => {
+  const reg = p.registration.toLowerCase();
+  if (/^[a-z0-9-]{2,12}$/.test(reg))
+    return `https://www.flightradar24.com/data/aircraft/${reg}`;
+  const call = p.callsign.toLowerCase();
+  return /^[a-z0-9]{2,10}$/.test(call)
+    ? `https://www.flightradar24.com/data/flights/${call}`
+    : 'https://www.flightradar24.com/';
+};
+
+export const adsbUrl = (p: Plane): string =>
+  /^[0-9a-f]{6}$/.test(p.hex) ? `${ADSB_HOME}?hex=${p.hex}` : ADSB_HOME;

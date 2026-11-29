@@ -1,0 +1,99 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      # Keep in sync with devEngines.packageManager in package.json (the action only reads
+      # the top-level packageManager field, which this repo doesn't use).
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.23.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      # No API key or environment variable: the app calls our tiny PHP proxy.
+      - name: Build
+        shell: bash
+        run: pnpm run build
+
+      - name: Sanity gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in dist/index.html dist/manifest.webmanifest dist/sw.js dist/rt.php; do
+            if [ ! -s "$f" ]; then
+              echo "Missing or empty build output: $f" >&2
+              exit 1
+            fi
+          done
+          php -l dist/rt.php
+          # Production assets and PWA paths must all live under /p/.
+          if grep -rqE '/b/|__OJP_TOKEN__' dist/index.html dist/manifest.webmanifest dist/sw.js; then
+            echo "Stale /b/ path or token placeholder in the build output" >&2
+            exit 1
+          fi
+
+      - name: Deploy
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_HOST_FP: ${{ vars.SSH_HOST_FP }}
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+        run: |
+          set -euo pipefail
+          # rsync --delete empties the target: refuse anything that is not the /p folder.
+          case "$DEPLOY_PATH" in
+            */p) ;;
+            *) echo "DEPLOY_PATH must end in /p" >&2; exit 1 ;;
+          esac
+          install -d -m 700 ~/.ssh
+          umask 077
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy
+          chmod 600 ~/.ssh/deploy
+          # Pin the host key by fingerprint instead of trusting whatever the scan returns.
+          if [ -z "${SSH_HOST_FP:-}" ]; then
+            echo "SSH_HOST_FP variable is empty; set it to the server's ED25519 SHA256 fingerprint" >&2
+            exit 1
+          fi
+          tmp="$(mktemp)"
+          ssh-keyscan -T 10 -t ed25519 -p "$SSH_PORT" "$SSH_HOST" 2>/dev/null > "$tmp"
+          if [ ! -s "$tmp" ]; then
+            echo "ssh-keyscan returned no ED25519 host key" >&2
+            exit 1
+          fi
+          got="$(ssh-keygen -lf "$tmp" -E sha256 | awk '{print $2}')"
+          if [ "$got" != "$SSH_HOST_FP" ]; then
+            echo "Host key fingerprint mismatch" >&2
+            echo "expected: $SSH_HOST_FP" >&2
+            echo "got:      $got" >&2
+            exit 1
+          fi
+          install -m 600 "$tmp" ~/.ssh/known_hosts
+          rm -f "$tmp"
+          rsync -az --delete --delay-updates \
+            -e "ssh -i $HOME/.ssh/deploy -p $SSH_PORT -o IdentitiesOnly=yes" \
+            dist/ "$SSH_USER@$SSH_HOST:$DEPLOY_PATH/"
