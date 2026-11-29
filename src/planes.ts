@@ -347,11 +347,11 @@ const alternativeCall = (callsign: string, flag: string): string => {
   return flag && number && call !== callsign.toUpperCase() ? call : '';
 };
 
-const derivedAttempts = (p: Plane, aircraft: unknown): MetaAttempt[] => {
+const derivedAttempts = (callsign: string, aircraft: unknown): MetaAttempt[] => {
   const flag = string(
-    record(record(responseObject(aircraft)?.aircraft)?.registered_owner_operator_flag_code),
+    record(responseObject(aircraft)?.aircraft)?.registered_owner_operator_flag_code,
   );
-  const call = alternativeCall(p.callsign, flag);
+  const call = alternativeCall(callsign, flag);
   return call ? [{ kind: 'call', id: call, call: '' }] : [];
 };
 
@@ -371,7 +371,7 @@ const runAttempts = async (found: FoundMeta, attempts: MetaAttempt[]): Promise<v
 };
 
 const metaFrom = (found: FoundMeta, p: Plane): PlaneMeta => ({
-  version: 3,
+  version: 4,
   checked: true,
   ...parsed(found.route, hasFlightroute, callMeta),
   ...parsed(found.aircraft, hasAircraft, hexMeta),
@@ -386,7 +386,9 @@ export async function loadPlaneMeta(
 ): Promise<{ hex: string; meta: PlaneMeta } | null> {
   const found: FoundMeta = { route: null, aircraft: null, completed: false };
   await runAttempts(found, attemptsFor(p));
-  if (found.route === null) await runAttempts(found, derivedAttempts(p, found.aircraft));
+  if (found.route === null) {
+    await runAttempts(found, derivedAttempts(p.callsign, found.aircraft));
+  }
   if (!found.completed) return null;
   return { hex: p.hex, meta: metaFrom(found, p) };
 }
@@ -401,7 +403,10 @@ console.assert(
     hasAircraft({ response: { aircraft: {} } }) &&
     alternativeCall('KMM421', 'AMC') === 'AMC421' &&
     alternativeCall('SWR759G', 'SWR') === '' &&
-    alternativeCall('TOM365', 'TOM') === '',
+    alternativeCall('TOM365', 'TOM') === '' &&
+    derivedAttempts('KMM421', {
+      response: { aircraft: { registered_owner_operator_flag_code: 'AMC' } },
+    })[0]?.id === 'AMC421',
   'meta parsers',
 );
 
