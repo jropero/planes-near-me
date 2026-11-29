@@ -26,6 +26,7 @@ export type Plane = {
 
 export type PlaneMeta = {
   at: number;
+  version?: number; // bump when lookup strategy changes so empty old caches are retried
   checked?: boolean; // the lookup completed, even if adsbdb had no record
   callsign?: string;
   airline?: string;
@@ -323,11 +324,17 @@ const parsed = (
   parse: (v: unknown) => PlaneMeta,
 ): PlaneMeta => (json !== null && check(json) ? parse(json) : { at: Date.now() });
 
-const attemptsFor = (p: Plane): { id: string; call: string }[] => {
-  const attempts = [{ id: p.hex, call: p.callsign }];
-  if (p.callsign) attempts.push({ id: p.hex, call: '' });
+type MetaAttempt = { kind: 'aircraft' | 'call'; id: string; call: string };
+
+const attemptsFor = (p: Plane): MetaAttempt[] => {
+  const attempts: MetaAttempt[] = [];
+  if (p.callsign) {
+    attempts.push({ kind: 'aircraft', id: p.hex, call: p.callsign });
+    attempts.push({ kind: 'call', id: p.callsign, call: '' });
+  }
+  attempts.push({ kind: 'aircraft', id: p.hex, call: '' });
   if (p.registration && p.registration.toLowerCase() !== p.hex.toLowerCase()) {
-    attempts.push({ id: p.registration, call: '' });
+    attempts.push({ kind: 'aircraft', id: p.registration, call: '' });
   }
   return attempts;
 };
@@ -339,21 +346,22 @@ const absorb = (found: FoundMeta, json: unknown, call: string): boolean => {
 };
 
 const metaFrom = (found: FoundMeta, p: Plane): PlaneMeta => ({
+  version: 2,
   checked: true,
   ...parsed(found.route, hasFlightroute, callMeta),
   ...parsed(found.aircraft, hasAircraft, hexMeta),
   ...(p.callsign ? { callsign: p.callsign } : {}),
 });
 
-// adsbdb's combined endpoint gives aircraft + route when it knows the callsign, but answers
-// 404 "unknown callsign" for many live flights. Retry without the callsign, then by registration,
-// so the operator and type still show up even when the route cannot be resolved.
+// The combined endpoint is best, but adsbdb often knows the route by callsign while returning
+// "unknown aircraft" for the hex/registration. Try the standalone callsign endpoint too, so
+// SWR759G-style flights still get airline and route.
 export async function loadPlaneMeta(
   p: Plane,
 ): Promise<{ hex: string; meta: PlaneMeta } | null> {
   const found: FoundMeta = { route: null, aircraft: null, completed: false };
   for (const attempt of attemptsFor(p)) {
-    const json = await fetchMeta('aircraft', attempt.id, attempt.call);
+    const json = await fetchMeta(attempt.kind, attempt.id, attempt.call);
     if (json === null) continue;
     found.completed = true;
     if (absorb(found, json, attempt.call)) break;
