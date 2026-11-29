@@ -14,10 +14,9 @@ import {
   formatTrack,
   fr24Url,
   hhmm,
-  isSwissPlane,
   lastSeen,
+  registryLink,
   sortPlanes,
-  swissRegisterUrl,
   type Plane,
   type PlaneMeta,
   type SortMode,
@@ -79,6 +78,7 @@ function PlaneDetails({
 }) {
   const route = meta?.origin && meta?.destination ? `${meta.origin} → ${meta.destination}` : '';
   const registration = meta?.registration || p.registration;
+  const registry = registryLink(p, registration);
   return (
     <section className="plane-details" aria-label={`Details for ${p.callsign || p.hex}`}>
       <Facts
@@ -111,15 +111,11 @@ function PlaneDetails({
         <a href={adsbUrl(p)} target="_blank" rel="noopener noreferrer">
           adsb.lol
         </a>
-        {isSwissPlane(p, registration) && (
+        {registry && (
           <>
             {' · '}
-            <a
-              href={swissRegisterUrl(p, registration)}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              swiss register
+            <a href={registry.href} target="_blank" rel="noopener noreferrer">
+              {registry.label}
             </a>
           </>
         )}

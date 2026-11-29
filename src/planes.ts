@@ -219,6 +219,7 @@ export const ADSB_PRIVACY = 'https://www.adsb.lol/docs/privacy-license';
 export const ODBL_LICENSE = 'https://opendatacommons.org/licenses/odbl/1.0/';
 export const ADSBDB_HOME = 'https://www.adsbdb.com/';
 export const HEXDB_HOME = 'https://hexdb.io/';
+export const REG_SEARCH = 'https://www.google.com/search?q=';
 export const SWISS_AVIATION = 'https://swisscarinfo.ch/en/aviation';
 export const SWISS_REGISTER = `${SWISS_AVIATION}/search`;
 
@@ -514,12 +515,31 @@ export const swissRegisterUrl = (p: Plane, registration = p.registration): strin
   return /^HB-[A-Z]{2,4}$/.test(reg) ? `${SWISS_AVIATION}/${reg}` : SWISS_REGISTER;
 };
 
+// Other registrations get a plain web search: most aircraft databases have no keyless API.
+export const registrationSearchUrl = (registration: string): string =>
+  `${REG_SEARCH}${encodeURIComponent(`${registration.toUpperCase()} aircraft`)}`;
+
+export type RegistryLink = { label: string; href: string };
+
+export const registryLink = (p: Plane, registration = p.registration): RegistryLink | null => {
+  const reg = registration ?? '';
+  if (isSwissPlane(p, reg)) {
+    return { label: 'swiss register', href: swissRegisterUrl(p, reg) };
+  }
+  return /^[a-z0-9-]{2,12}$/i.test(reg)
+    ? { label: 'registration search', href: registrationSearchUrl(reg) }
+    : null;
+};
+
 console.assert(
   isSwissPlane({ hex: '4b42f3' } as Plane) &&
     isSwissPlane({ hex: '8005ee' } as Plane, 'HB-JDJ') &&
     !isSwissPlane({ hex: '8005ee' } as Plane) &&
     swissRegisterUrl({ hex: '4b42f3' } as Plane) === SWISS_REGISTER &&
     swissRegisterUrl({ hex: '4b181b' } as Plane, 'HB-JDJ') ===
-      'https://swisscarinfo.ch/en/aviation/HB-JDJ',
-  'swiss register links',
+      'https://swisscarinfo.ch/en/aviation/HB-JDJ' &&
+    registryLink({ hex: '44042f' } as Plane, 'OE-IUD')?.label === 'registration search' &&
+    registryLink({ hex: '8005ee' } as Plane, '') === null &&
+    registrationSearchUrl('OE-IUD') === `${REG_SEARCH}${encodeURIComponent('OE-IUD aircraft')}`,
+  'registry links',
 );
