@@ -392,8 +392,8 @@ const attemptsFor = (p: Plane): MetaAttempt[] => {
   return attempts;
 };
 
-// Some flights broadcast an old operator prefix (KMM421) while adsbdb indexes the route under
-// the current ICAO code (AMC421). Rebuild the flight number with that code once it is known.
+// A callsign may carry an old operator prefix while the route database uses the current flag.
+// Rebuild the same flight number with any known flag; no flight-specific cases are involved.
 const alternativeCall = (callsign: string, flag: string): string => {
   const number = /^([a-z]{2,3})(\d{1,4})$/i.exec(callsign)?.[2] ?? '';
   const call = (flag + number).toUpperCase();
@@ -469,7 +469,7 @@ const metaFrom = (found: FoundMeta, p: Plane): PlaneMeta => {
 
 // The combined adsbdb answer is best. Standalone callsign, hex/registration, hexdb aircraft and
 // hexdb routes fill the gaps; hexdb also supplies a flag when adsbdb only knows a leasing owner.
-// A last callsign retry with that flag catches stale prefixes like KMM421.
+// A last callsign retry with that flag catches stale operator prefixes generically.
 export async function loadPlaneMeta(
   p: Plane,
 ): Promise<{ hex: string; meta: PlaneMeta } | null> {
@@ -504,33 +504,35 @@ console.assert(
     hasRoute({ origin: { iata: 'ZRH' }, destination: { iata: 'CDG' } }) &&
     hasAircraft({ registration: 'G-EZUR' }) &&
     !hasAircraft({ response: 'unknown aircraft' }) &&
-    first('', 'AMC') === 'AMC' &&
+    first('', 'XYZ') === 'XYZ' &&
     first(undefined, '') === '' &&
-    alternativeCall('KMM421', 'AMC') === 'AMC421' &&
-    alternativeCall('SWR759G', 'SWR') === '' &&
-    alternativeCall('TOM365', 'TOM') === '' &&
+    alternativeCall('ABC123', 'XYZ') === 'XYZ123' &&
+    alternativeCall('ABC123', 'ABC') === '' &&
+    alternativeCall('ABC12X', 'XYZ') === '' &&
     derivedAttempts(
-      'KMM421',
-      { response: { aircraft: { registered_owner_operator_flag_code: 'AMC' } } },
+      'ABC123',
+      { response: { aircraft: { registered_owner_operator_flag_code: 'XYZ' } } },
       null,
-    )[0]?.id === 'AMC421' &&
-    derivedAttempts('KMM421', null, { operator_flag_code: 'AMC' })[0]?.id === 'AMC421' &&
+    )[0]?.id === 'XYZ123' &&
+    derivedAttempts('ABC123', null, { operator_flag_code: 'XYZ' })[0]?.id === 'XYZ123' &&
     !operatorFlag({ response: { aircraft: { registered_owner_operator_flag_code: null } } }) &&
     metaFrom(
       {
         route: null,
         aircraft: {
-          response: { aircraft: { registration: 'EI-MGL', registered_owner: 'A trust' } },
+          response: {
+            aircraft: { registration: 'REG-123', registered_owner: 'Leasing trust' },
+          },
         },
         altAircraft: {
-          registration: 'EI-MGL',
-          registered_owner: 'MIAT Mongolian Airlines',
-          operator_flag_code: 'MGL',
+          registration: 'REG-123',
+          registered_owner: 'Operator',
+          operator_flag_code: 'XYZ',
         },
         completed: true,
       },
       {} as Plane,
-    ).operator === 'MIAT Mongolian Airlines',
+    ).operator === 'Operator',
   'meta parsers',
 );
 
@@ -611,23 +613,24 @@ export const registryLink = (p: Plane, registration = p.registration): RegistryL
 };
 
 console.assert(
-  isSwissPlane({ hex: '4b42f3' } as Plane) &&
-    isSwissPlane({ hex: '8005ee' } as Plane, 'HB-JDJ') &&
-    !isSwissPlane({ hex: '8005ee' } as Plane) &&
-    swissRegisterUrl({ hex: '4b42f3' } as Plane) === SWISS_REGISTER &&
-    swissRegisterUrl({ hex: '4b181b' } as Plane, 'HB-JDJ') ===
-      'https://swisscarinfo.ch/en/aviation/HB-JDJ' &&
-    registryLink({ hex: '44042f' } as Plane, 'OE-IUD')?.label === 'registration search' &&
-    registryLink({ hex: '8005ee' } as Plane, '') === null &&
-    registrationSearchUrl('OE-IUD') ===
-      `${REG_SEARCH}${encodeURIComponent('OE-IUD aircraft')}` &&
-    headlineFor({ hex: '4caa15', type: 'B789' } as Plane, { at: 0, registration: 'EI-MGL' }) ===
-      'EI-MGL' &&
-    headlineFor({ hex: '44042f', type: 'A21N' } as Plane, {
+  isSwissPlane({ hex: '4b0001' } as Plane) &&
+    isSwissPlane({ hex: '800001' } as Plane, 'HB-ABC') &&
+    !isSwissPlane({ hex: '800001' } as Plane) &&
+    swissRegisterUrl({ hex: '4b0001' } as Plane) === SWISS_REGISTER &&
+    swissRegisterUrl({ hex: '4b0001' } as Plane, 'HB-ABC') === `${SWISS_AVIATION}/HB-ABC` &&
+    registryLink({ hex: '440001' } as Plane, 'REG-123')?.label === 'registration search' &&
+    registryLink({ hex: '800001' } as Plane, '') === null &&
+    registrationSearchUrl('REG-123') ===
+      `${REG_SEARCH}${encodeURIComponent('REG-123 aircraft')}` &&
+    headlineFor({ hex: '123456', type: 'T999' } as Plane, {
       at: 0,
-      airline: 'easyJet Europe',
-      origin: 'BSL',
-      destination: 'BER',
-    }) === 'BSL → BER',
+      registration: 'REG-123',
+    }) === 'REG-123' &&
+    headlineFor({ hex: '123456', type: 'T999' } as Plane, {
+      at: 0,
+      airline: 'Airline',
+      origin: 'AAA',
+      destination: 'BBB',
+    }) === 'AAA → BBB',
   'registry links',
 );
