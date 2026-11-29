@@ -339,14 +339,39 @@ const attemptsFor = (p: Plane): MetaAttempt[] => {
   return attempts;
 };
 
+// Some flights broadcast an old operator prefix (KMM421) while adsbdb indexes the route under
+// the current ICAO code (AMC421). Rebuild the flight number with that code once it is known.
+const alternativeCall = (callsign: string, flag: string): string => {
+  const number = /^([a-z]{2,3})(\d{1,4})$/i.exec(callsign)?.[2] ?? '';
+  const call = (flag + number).toUpperCase();
+  return flag && number && call !== callsign.toUpperCase() ? call : '';
+};
+
+const derivedAttempts = (p: Plane, aircraft: unknown): MetaAttempt[] => {
+  const flag = string(
+    record(record(responseObject(aircraft)?.aircraft)?.registered_owner_operator_flag_code),
+  );
+  const call = alternativeCall(p.callsign, flag);
+  return call ? [{ kind: 'call', id: call, call: '' }] : [];
+};
+
 const absorb = (found: FoundMeta, json: unknown, call: string): boolean => {
   if (hasFlightroute(json) && found.route === null) found.route = json;
   if (hasAircraft(json) && found.aircraft === null) found.aircraft = json;
   return found.aircraft !== null && (found.route !== null || call === '');
 };
 
+const runAttempts = async (found: FoundMeta, attempts: MetaAttempt[]): Promise<void> => {
+  for (const attempt of attempts) {
+    const json = await fetchMeta(attempt.kind, attempt.id, attempt.call);
+    if (json === null) continue;
+    found.completed = true;
+    if (absorb(found, json, attempt.call)) break;
+  }
+};
+
 const metaFrom = (found: FoundMeta, p: Plane): PlaneMeta => ({
-  version: 2,
+  version: 3,
   checked: true,
   ...parsed(found.route, hasFlightroute, callMeta),
   ...parsed(found.aircraft, hasAircraft, hexMeta),
@@ -354,18 +379,14 @@ const metaFrom = (found: FoundMeta, p: Plane): PlaneMeta => ({
 });
 
 // The combined endpoint is best, but adsbdb often knows the route by callsign while returning
-// "unknown aircraft" for the hex/registration. Try the standalone callsign endpoint too, so
-// SWR759G-style flights still get airline and route.
+// "unknown aircraft" for the hex/registration. Try the standalone callsign endpoint, then an
+// alternative prefix from the airframe's operator code, so SWR759G and KMM421 still get a route.
 export async function loadPlaneMeta(
   p: Plane,
 ): Promise<{ hex: string; meta: PlaneMeta } | null> {
   const found: FoundMeta = { route: null, aircraft: null, completed: false };
-  for (const attempt of attemptsFor(p)) {
-    const json = await fetchMeta(attempt.kind, attempt.id, attempt.call);
-    if (json === null) continue;
-    found.completed = true;
-    if (absorb(found, json, attempt.call)) break;
-  }
+  await runAttempts(found, attemptsFor(p));
+  if (found.route === null) await runAttempts(found, derivedAttempts(p, found.aircraft));
   if (!found.completed) return null;
   return { hex: p.hex, meta: metaFrom(found, p) };
 }
@@ -377,7 +398,10 @@ console.assert(
     hexMeta({ response: { aircraft: { type: 'A320', manufacturer: 'Airbus' } } }).aircraft ===
       'Airbus A320' &&
     hasFlightroute({ response: { flightroute: {} } }) &&
-    hasAircraft({ response: { aircraft: {} } }),
+    hasAircraft({ response: { aircraft: {} } }) &&
+    alternativeCall('KMM421', 'AMC') === 'AMC421' &&
+    alternativeCall('SWR759G', 'SWR') === '' &&
+    alternativeCall('TOM365', 'TOM') === '',
   'meta parsers',
 );
 
