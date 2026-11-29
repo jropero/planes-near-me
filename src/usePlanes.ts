@@ -21,7 +21,7 @@ import {
 } from './planes.ts';
 import { loadJson, saveJson } from './storage.ts';
 
-const META_LIMIT = 12; // two adsbdb lookups per plane; the rest get type/registration from ADS-B.
+const META_LIMIT = 12; // lookups per refresh; cached planes are skipped, so the queue rotates.
 
 export function usePlanes(active: boolean) {
   const [initial] = useState(loadSnapshot);
@@ -44,20 +44,33 @@ export function usePlanes(active: boolean) {
   const metaRef = useRef(meta);
   const request = useRef('');
 
-  const enrich = useCallback(async (list: Plane[]) => {
-    const jobs = list
-      .slice(0, META_LIMIT)
-      .filter(p => !metaRef.current[p.hex])
-      .map(p => loadPlaneMeta(p));
-    if (!jobs.length) return;
-    const found = await Promise.all(jobs);
-    const next: Record<string, PlaneMeta> = {};
-    for (const item of found) if (item) next[item.hex] = item.meta;
-    if (!Object.keys(next).length) return;
-    metaRef.current = { ...metaRef.current, ...next };
-    saveMetaMap(metaRef.current);
-    setMeta(metaRef.current);
+  // A cached entry for another callsign is stale: the same airframe can fly a new route.
+  const isFresh = useCallback((p: Plane) => {
+    const cached = metaRef.current[p.hex];
+    return (
+      !!cached &&
+      cached.checked === true &&
+      (!cached.callsign || !p.callsign || cached.callsign === p.callsign)
+    );
   }, []);
+
+  const enrich = useCallback(
+    async (list: Plane[]) => {
+      const jobs = list
+        .filter(p => !isFresh(p))
+        .slice(0, META_LIMIT)
+        .map(p => loadPlaneMeta(p));
+      if (!jobs.length) return;
+      const found = await Promise.all(jobs);
+      const next: Record<string, PlaneMeta> = {};
+      for (const item of found) if (item) next[item.hex] = item.meta;
+      if (!Object.keys(next).length) return;
+      metaRef.current = { ...metaRef.current, ...next };
+      saveMetaMap(metaRef.current);
+      setMeta(metaRef.current);
+    },
+    [isFresh],
+  );
 
   const succeed = useCallback(
     (list: Plane[], here: Coords) => {
@@ -132,6 +145,19 @@ export function usePlanes(active: boolean) {
     saveJson('sort', next);
   }, []);
 
+  // Tapping a row jumps the metadata queue: a large-radius list has far more planes than
+  // META_LIMIT, so waiting for the next 60 s tick would leave that row blank.
+  const toggle = useCallback(
+    (hex: string) => {
+      const next = open === hex ? null : hex;
+      setOpen(next);
+      if (!next) return;
+      const plane = planes.find(p => p.hex === hex);
+      if (plane && !isFresh(plane)) void enrich([plane]);
+    },
+    [open, planes, isFresh, enrich],
+  );
+
   useEffect(() => {
     locate();
   }, [locate]);
@@ -181,7 +207,7 @@ export function usePlanes(active: boolean) {
     offline,
     loadedAt,
     open,
-    setOpen,
+    toggle,
     locate,
     refresh: load,
     chooseRadius,

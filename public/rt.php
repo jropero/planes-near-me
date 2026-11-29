@@ -1,8 +1,10 @@
 <?php
 // Tiny whitelist proxy for adsb.lol (no CORS header) and adsbdb.com (metadata).
 //   ?f=planes&lat=47.5596&lon=7.5886&dist=14   ADS-B positions, dist in nautical miles, cached 5 min.
-//   ?f=meta&kind=call&q=EZS27KJ               airline + route from adsbdb.com, cached 24 h.
-//   ?f=meta&kind=hex&q=4b1a29                 aircraft + owner from adsbdb.com, cached 24 h.
+//   ?f=meta&kind=aircraft&q=4b1a29&call=EZS27KJ  aircraft + airline + route in one call.
+//   ?f=meta&kind=aircraft&q=G-EZUR            aircraft + owner by registration (fallback).
+//   ?f=meta&kind=call&q=EZS27KJ               airline + route only, cached 24 h.
+//   ?f=meta&kind=hex&q=4b1a29                 aircraft + owner only, cached 24 h.
 // No API key: the anonymous adsb.lol quota is 500 requests/day/IP. A 5 min cache per
 // ~1 km cell plus a daily budget keeps a 60 s client refresh well below it.
 // Same pattern as madrid-transit/public/rt.php: stale-while-revalidate with X-Data-Age,
@@ -280,21 +282,39 @@ if ($f === 'planes') {
 } elseif ($f === 'meta') {
     $kind = $_GET['kind'] ?? '';
     $q = $_GET['q'] ?? '';
-    if (!is_string($kind) || !is_string($q) || !in_array($kind, ['call', 'hex'], true)) {
+    $call = $_GET['call'] ?? '';
+    if (!is_string($kind) || !is_string($q) || !is_string($call)
+        || !in_array($kind, ['call', 'hex', 'aircraft'], true)) {
         fail(400, 'bad metadata query');
     }
-    $pattern = $kind === 'call' ? '/^[a-z0-9]{2,12}\z/i' : '/^[0-9a-f]{6}\z/i';
-    if (preg_match($pattern, $q) !== 1) {
+    if ($kind === 'call') {
+        $valid = preg_match('/^[a-z0-9]{2,12}\z/i', $q) === 1;
+    } elseif ($kind === 'hex') {
+        $valid = preg_match('/^[0-9a-f]{6}\z/i', $q) === 1;
+    } else {
+        $valid = preg_match('/^(?:[0-9a-f]{6}|[a-z0-9-]{2,12})\z/i', $q) === 1;
+    }
+    if (!$valid || ($call !== '' && preg_match('/^[a-z0-9]{2,12}\z/i', $call) !== 1)) {
         fail(400, 'bad metadata query');
     }
     $host = 'https://api.adsbdb.com/';
-    $slug = $kind === 'call' ? 'callsign/' . strtoupper($q) : 'aircraft/' . strtolower($q);
+    if ($kind === 'call') {
+        $slug = 'callsign/' . strtoupper($q);
+    } else {
+        // adsbdb accepts either a 24-bit hex or a registration; lowercase hex, upper registration.
+        $id = preg_match('/^[0-9a-f]{6}\z/i', $q) === 1 ? strtolower($q) : strtoupper($q);
+        $slug = 'aircraft/' . $id;
+        if ($call !== '') {
+            $slug .= '?callsign=' . strtoupper($call);
+        }
+    }
     $url = $host . 'v0/' . $slug;
-    $cache = state_file('meta-' . $kind . '-' . strtolower($q) . '.json');
+    $key = strtolower($q) . ($call !== '' ? '-' . strtolower($call) : '');
+    $cache = state_file('meta-' . $kind . '-' . $key . '.json');
     $ttl = META_TTL;
     $stale = META_STALE;
     $budget = 'meta';
-    $neg = $kind . '-' . strtolower($q);
+    $neg = $kind . '-' . $key;
     $daily = false;
 } else {
     fail(400, 'bad feed');

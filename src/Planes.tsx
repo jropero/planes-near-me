@@ -84,7 +84,7 @@ function PlaneDetails({
           ['operator', meta?.operator ?? '—'],
           ['country', meta?.country ?? '—'],
           ['aircraft', meta?.aircraft || p.type || '—'],
-          ['registration', p.registration || '—'],
+          ['registration', meta?.registration || p.registration || '—'],
           ['icao 24-bit', p.hex.toUpperCase()],
           ['altitude', formatAltitude(p.altitudeFt, units)],
           ['speed', formatSpeed(p.groundSpeedKt, units)],
@@ -99,7 +99,11 @@ function PlaneDetails({
         ]}
       />
       <p className="links">
-        <a href={fr24Url(p)} target="_blank" rel="noopener noreferrer">
+        <a
+          href={fr24Url(p, meta?.registration || p.registration)}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
           flightradar24
         </a>
         {' · '}
@@ -205,7 +209,7 @@ export default function Planes({ api, active }: { api: PlanesApi; active: boolea
             meta={api.meta[p.hex]}
             units={api.units}
             open={api.open === p.hex}
-            onToggle={() => api.setOpen(api.open === p.hex ? null : p.hex)}
+            onToggle={() => api.toggle(p.hex)}
           />
         ))
       )}

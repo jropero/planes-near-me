@@ -26,10 +26,13 @@ export type Plane = {
 
 export type PlaneMeta = {
   at: number;
+  checked?: boolean; // the lookup completed, even if adsbdb had no record
+  callsign?: string;
   airline?: string;
   origin?: string;
   destination?: string;
   aircraft?: string;
+  registration?: string;
   operator?: string;
   country?: string;
 };
@@ -282,37 +285,66 @@ function hexMeta(json: unknown): PlaneMeta {
   const operator =
     string(aircraft.registered_owner) || string(aircraft.registered_owner_country_name);
   const country = string(aircraft.registered_owner_country_name);
+  const registration = string(aircraft.registration).toUpperCase();
   return {
     at: Date.now(),
     ...(type ? { aircraft: [manufacturer, type].filter(Boolean).join(' ') } : {}),
+    ...(registration ? { registration } : {}),
     ...(operator ? { operator } : {}),
     ...(country ? { country } : {}),
   };
 }
 
-async function fetchMeta(kind: 'call' | 'hex', q: string): Promise<unknown> {
+async function fetchMeta(
+  kind: 'call' | 'hex' | 'aircraft',
+  q: string,
+  call = '',
+): Promise<unknown> {
+  const extra = call ? `&call=${encodeURIComponent(call)}` : '';
   try {
-    return await getJson(`${API}?f=meta&kind=${kind}&q=${encodeURIComponent(q)}`);
+    return await getJson(`${API}?f=meta&kind=${kind}&q=${encodeURIComponent(q)}${extra}`);
   } catch {
     return null;
   }
 }
 
-// One callsign lookup (airline + route) and one hex lookup (aircraft + owner), both cached 24 h.
+const responseObject = (json: unknown) => record(record(json)?.response);
+const hasAircraft = (json: unknown) => record(responseObject(json)?.aircraft) !== null;
+const hasFlightroute = (json: unknown) => record(responseObject(json)?.flightroute) !== null;
+
+const needsFallback = (json: unknown, p: Plane) =>
+  !hasAircraft(json) &&
+  p.registration !== '' &&
+  p.registration.toLowerCase() !== p.hex.toLowerCase();
+
+const preferred = (primary: unknown, fallback: unknown, check: (v: unknown) => boolean) =>
+  check(primary) ? primary : fallback;
+
+const parsed = (
+  json: unknown,
+  check: (v: unknown) => boolean,
+  parse: (v: unknown) => PlaneMeta,
+): PlaneMeta => (json !== null && check(json) ? parse(json) : { at: Date.now() });
+
+// adsbdb's combined aircraft endpoint returns the aircraft and (with a callsign) the route in
+// one request. Some hexes are unknown there, so retry by registration before giving up.
 export async function loadPlaneMeta(
   p: Plane,
 ): Promise<{ hex: string; meta: PlaneMeta } | null> {
-  const [call, air] = await Promise.all([
-    p.callsign ? fetchMeta('call', p.callsign) : Promise.resolve(null),
-    fetchMeta('hex', p.hex),
-  ]);
-  if (call === null && air === null) return null;
+  const primary = await fetchMeta('aircraft', p.hex, p.callsign);
+  const fallback = needsFallback(primary, p)
+    ? await fetchMeta('aircraft', p.registration, p.callsign)
+    : null;
+  if (primary === null && fallback === null) return null;
+  const routeJson = preferred(primary, fallback, hasFlightroute);
+  const aircraftJson = preferred(primary, fallback, hasAircraft);
   return {
     hex: p.hex,
     meta: {
-      at: Date.now(),
-      ...(call ? callMeta(call) : {}),
-      ...(air ? hexMeta(air) : {}),
+      checked: true,
+      ...parsed(routeJson, hasFlightroute, callMeta),
+      ...parsed(aircraftJson, hasAircraft, hexMeta),
+      ...(p.callsign ? { callsign: p.callsign } : {}),
     },
   };
 }
@@ -322,7 +354,9 @@ console.assert(
     response: { flightroute: { airline: { name: 'Easyjet' }, origin: { iata_code: 'ATH' } } },
   }).airline === 'Easyjet' &&
     hexMeta({ response: { aircraft: { type: 'A320', manufacturer: 'Airbus' } } }).aircraft ===
-      'Airbus A320',
+      'Airbus A320' &&
+    hasFlightroute({ response: { flightroute: {} } }) &&
+    hasAircraft({ response: { aircraft: {} } }),
   'meta parsers',
 );
 
@@ -350,8 +384,8 @@ export function saveSnapshot(snap: Snapshot) {
 }
 
 // Text-only shortcuts; no map or chart is rendered in the app itself.
-export const fr24Url = (p: Plane): string => {
-  const reg = p.registration.toLowerCase();
+export const fr24Url = (p: Plane, registration = p.registration): string => {
+  const reg = registration.toLowerCase();
   if (/^[a-z0-9-]{2,12}$/.test(reg))
     return `https://www.flightradar24.com/data/aircraft/${reg}`;
   const call = p.callsign.toLowerCase();

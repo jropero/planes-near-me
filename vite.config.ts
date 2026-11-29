@@ -21,13 +21,24 @@ const planesParams = (path: string) => {
   return valid ? { lat, lon, dist } : null;
 };
 
+const validCall = (value: string) => /^[a-z0-9]{2,12}$/i.test(value);
+const aircraftId = (value: string) =>
+  /^[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : value.toUpperCase();
+
+const validValue = (kind: string, value: string) => {
+  if (kind === 'call') return validCall(value);
+  if (kind === 'hex') return /^[0-9a-f]{6}$/i.test(value);
+  return /^(?:[0-9a-f]{6}|[a-z0-9-]{2,12})$/i.test(value);
+};
+
 const metaParams = (path: string) => {
   const q = new URL(path, 'http://x').searchParams;
   const kind = q.get('kind');
   const value = q.get('q') ?? '';
-  if ((kind !== 'call' && kind !== 'hex') || !/^[a-z0-9]{2,12}$/i.test(value)) return null;
-  if (kind === 'hex' && !/^[0-9a-f]{6}$/i.test(value)) return null;
-  return { kind, value };
+  const call = q.get('call') ?? '';
+  if (kind !== 'call' && kind !== 'hex' && kind !== 'aircraft') return null;
+  if (!validValue(kind, value) || (call !== '' && !validCall(call))) return null;
+  return { kind, value, call };
 };
 
 export default defineConfig({
@@ -51,7 +62,9 @@ export default defineConfig({
         bypass: req => (metaParams(req.url ?? '') ? undefined : false),
         rewrite: path => {
           const p = metaParams(path)!;
-          return `/v0/${p.kind === 'call' ? 'callsign' : 'aircraft'}/${p.value}`;
+          if (p.kind === 'call') return `/v0/callsign/${p.value.toUpperCase()}`;
+          const suffix = p.call ? `?callsign=${p.call.toUpperCase()}` : '';
+          return `/v0/aircraft/${aircraftId(p.value)}${suffix}`;
         },
       },
     },
