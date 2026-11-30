@@ -14,6 +14,7 @@ import {
   formatTrack,
   fr24Url,
   headlineFor,
+  routeLabel,
   hhmm,
   lastSeen,
   registryLink,
@@ -77,7 +78,6 @@ function PlaneDetails({
   meta?: PlaneMeta;
   units: PlanesApi['units'];
 }) {
-  const route = meta?.origin && meta?.destination ? `${meta.origin} → ${meta.destination}` : '';
   const registration = meta?.registration || p.registration;
   const registry = registryLink(p, registration);
   return (
@@ -86,7 +86,7 @@ function PlaneDetails({
         rows={[
           ['flight', p.callsign || 'unknown'],
           ['airline', meta?.airline ?? '—'],
-          ['route', route],
+          ['route', routeLabel(meta)],
           ['operator', meta?.operator ?? '—'],
           ['country', meta?.country ?? '—'],
           ['aircraft', meta?.aircraft || p.type || '—'],
@@ -100,6 +100,7 @@ function PlaneDetails({
           ['distance', formatDistance(p.distanceKm, units)],
           ['bearing', formatTrack(p.bearing)],
           ['position', `${p.lat.toFixed(4)}, ${p.lon.toFixed(4)}`],
+          ['data from', meta?.sources?.join(', ') ?? ''],
           ['last seen', lastSeen(p.seen)],
           ['state', stateLabel(p)],
         ]}

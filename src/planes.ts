@@ -36,6 +36,8 @@ export type PlaneMeta = {
   registration?: string;
   operator?: string;
   country?: string;
+  routeSource?: string; // service the route came from
+  sources?: string[]; // services that returned any record for this plane
 };
 
 export type Snapshot = { at: number; coords: Coords; radiusKm: number; planes: Plane[] };
@@ -488,6 +490,15 @@ const chooseOperator = (found: FoundMeta, primary: PlaneMeta, extra: PlaneMeta):
     : first(primary.operator, extra.operator);
 };
 
+const sourceOf = (json: unknown): string =>
+  hasAdsRoute(json) || hasAdsAircraft(json) ? 'adsbdb' : 'hexdb';
+
+const sourcesOf = (found: FoundMeta): string[] =>
+  [found.route, found.aircraft, found.altAircraft, found.airline]
+    .filter(json => json !== null)
+    .map(sourceOf)
+    .filter((name, i, all) => all.indexOf(name) === i);
+
 const airlineOf = (found: FoundMeta): Pick<PlaneMeta, 'airline'> => {
   const airline = parsed(found.airline, hasAdsRoute, callMeta).airline;
   return airline ? { airline } : {};
@@ -497,10 +508,12 @@ const metaFrom = (found: FoundMeta, p: Plane): PlaneMeta => {
   const primary = parsed(found.aircraft, hasAircraft, aircraftMeta);
   const extra = parsed(found.altAircraft, hasAircraft, aircraftMeta);
   return {
-    version: 9,
+    version: 10,
     checked: true,
     ...parsed(found.route, hasRoute, routeMeta),
     ...airlineOf(found),
+    ...(found.route === null ? {} : { routeSource: sourceOf(found.route) }),
+    sources: sourcesOf(found),
     aircraft: first(primary.aircraft, extra.aircraft),
     registration: first(primary.registration, extra.registration),
     operator: chooseOperator(found, primary, extra),
@@ -649,6 +662,15 @@ export const adsbUrl = (p: Plane): string =>
   /^[0-9a-f]{6}$/.test(p.hex) ? `${ADSB_HOME}?hex=${p.hex}` : ADSB_HOME;
 
 // Prefer an identified airline, route or registration over a bare ICAO type code in the list.
+// Shown in the details when a finished lookup found no route in any source.
+export const routeLabel = (meta?: PlaneMeta): string => {
+  if (meta?.origin && meta?.destination) {
+    const route = `${meta.origin} → ${meta.destination}`;
+    return meta.routeSource ? `${route} (${meta.routeSource})` : route;
+  }
+  return meta?.checked ? 'no scheduled route' : '';
+};
+
 export const headlineFor = (p: Plane, meta?: PlaneMeta): string => {
   if (meta?.origin && meta?.destination) return `${meta.origin} → ${meta.destination}`;
   return (
@@ -697,6 +719,10 @@ console.assert(
     registryLink({ hex: '800001' } as Plane, '') === null &&
     registrationSearchUrl('REG-123') ===
       `${REG_SEARCH}${encodeURIComponent('REG-123 aircraft')}` &&
+    routeLabel({ at: 0, checked: true }) === 'no scheduled route' &&
+    routeLabel({ at: 0 }) === '' &&
+    routeLabel({ at: 0, origin: 'AAA', destination: 'BBB', routeSource: 'hexdb' }) ===
+      'AAA → BBB (hexdb)' &&
     headlineFor({ hex: '123456', type: 'T999' } as Plane, {
       at: 0,
       registration: 'REG-123',
