@@ -24,6 +24,9 @@ export type Plane = {
   alert: boolean;
 };
 
+// Bump when the lookup strategy changes so old client caches are retried.
+export const META_VERSION = 14;
+
 export type PlaneMeta = {
   at: number;
   version?: number; // bump when lookup strategy changes so empty old caches are retried
@@ -367,6 +370,7 @@ type FoundMeta = {
   altAircraft: unknown;
   airline: unknown; // any adsbdb route answer: its airline holds even when the route is stale
   completed: boolean;
+  routeFailed: boolean; // the preferred route source did not answer: retry next refresh
 };
 
 const parsed = (
@@ -384,7 +388,7 @@ type MetaAttempt = { kind: MetaKind; id: string; call: string };
 const attemptsFor = (p: Plane): MetaAttempt[] => {
   const attempts: MetaAttempt[] = [];
   if (p.callsign) {
-    // hexdb's routes were fresher than adsbdb's in a 100 km comparison, so it wins ties.
+    // hexdb's route is asked first and wins ties; routeScore decides when the sources differ.
     attempts.push({ kind: 'route', id: p.callsign, call: '' });
     attempts.push({ kind: 'aircraft', id: p.hex, call: p.callsign });
     attempts.push({ kind: 'call', id: p.callsign, call: '' });
@@ -440,11 +444,14 @@ const airportCoords = (v: unknown): Coords | null => {
   return a ? validCoords({ lat: a.latitude, lon: a.longitude }) : null;
 };
 
-type Fix = { at: Coords; track: number | null; onGround: boolean };
+type Fix = { at: Coords; track: number | null; onGround: boolean; altitudeFt?: number | null };
 
 const NEAR_KM = 60;
 const TIE_KM = 25;
 const GROUND_KM = 20;
+const LOW_FT = 10_000;
+const LOW_KM = 100;
+const UNKNOWN_SCORE = 1e6; // route without airport positions: accepted, but only as a last resort
 
 // Far from both airports, an aircraft in flight must be heading broadly towards the destination.
 // Close to either one it may be departing, circling or approaching, so any track is allowed.
@@ -455,17 +462,25 @@ const headsTowards = (fix: Fix, o: Coords, d: Coords): boolean => {
   return diff <= 100;
 };
 
+// On the ground or low, an aircraft is departing or arriving, so one of its airports is close.
+// The detour score alone cannot tell: a wrong airport can lie almost on the line behind the
+// real one (hexdb's Mollis for Basel).
+const nearAirport = (fix: Fix, o: Coords, d: Coords): boolean => {
+  const closest = Math.min(distanceKm(o, fix.at), distanceKm(d, fix.at));
+  if (fix.onGround) return closest <= GROUND_KM;
+  const low = fix.altitudeFt != null && fix.altitudeFt < LOW_FT;
+  return !low || closest <= LOW_KM;
+};
+
 // Extra distance flown via the aircraft's position compared with the direct leg (0 = on the
 // great circle), or null when the route cannot be this flight. Lower is a better fit.
 export function routeScore(json: unknown, fix: Fix | null): number | null {
   const route = hasAdsRoute(json) ? responseObject(json)?.flightroute : json;
   const o = airportCoords(record(route)?.origin);
   const d = airportCoords(record(route)?.destination);
-  if (!fix || !o || !d) return 0;
-  // An aircraft on the ground is at one of its airports; a detour score cannot tell, because
-  // a wrong airport can lie almost on the line behind the real one.
-  const closest = Math.min(distanceKm(o, fix.at), distanceKm(d, fix.at));
-  if (fix.onGround && closest > GROUND_KM) return null;
+  if (!fix) return 0;
+  if (!o || !d) return UNKNOWN_SCORE;
+  if (!nearAirport(fix, o, d)) return null;
   const direct = distanceKm(o, d);
   const detour = distanceKm(o, fix.at) + distanceKm(fix.at, d) - direct;
   return detour <= direct * 0.3 + 100 && headsTowards(fix, o, d) ? detour : null;
@@ -492,6 +507,9 @@ const absorb = (
   return isComplete(found, needRoute);
 };
 
+const needsRoute = (attempt: MetaAttempt): boolean =>
+  attempt.call !== '' || attempt.kind === 'call' || attempt.kind === 'route';
+
 const runAttempts = async (
   found: FoundMeta,
   attempts: MetaAttempt[],
@@ -499,11 +517,12 @@ const runAttempts = async (
 ): Promise<void> => {
   for (const attempt of attempts) {
     const json = await fetchMeta(attempt.kind, attempt.id, attempt.call);
-    if (json === null) continue;
+    if (json === null) {
+      found.routeFailed ||= attempt.kind === 'route';
+      continue;
+    }
     found.completed = true;
-    const needRoute =
-      attempt.call !== '' || attempt.kind === 'call' || attempt.kind === 'route';
-    if (absorb(found, json, needRoute, at)) break;
+    if (absorb(found, json, needsRoute(attempt), at)) break;
   }
 };
 
@@ -523,9 +542,16 @@ const sourcesOf = (found: FoundMeta): string[] =>
     .map(sourceOf)
     .filter((name, i, all) => all.indexOf(name) === i);
 
-const airportCode = (v?: string): string => v?.split(' ')[0] ?? '';
-const routeKey = (m: PlaneMeta): string =>
-  `${airportCode(m.origin)}>${airportCode(m.destination)}`;
+// ICAO codes from the raw answer: hexdb lacks some IATA codes, so display codes can differ
+// (BSL vs LFSB) for the same airport.
+const icaoOf = (v: unknown): string => {
+  const a = record(v);
+  return (string(a?.icao_code) || string(a?.icao)).toUpperCase();
+};
+const routeIcaoKey = (json: unknown): string => {
+  const route = record(hasAdsRoute(json) ? responseObject(json)?.flightroute : json);
+  return `${icaoOf(route?.origin)}>${icaoOf(route?.destination)}`;
+};
 
 // One airport per line: long airport names wrap badly in a narrow column.
 const routeText = (m: PlaneMeta, source: string): string =>
@@ -534,10 +560,10 @@ const routeText = (m: PlaneMeta, source: string): string =>
 // Routes the other sources gave for the same flight when they differ from the one shown,
 // so they can be checked by hand.
 const otherRoutesOf = (found: FoundMeta): string[] => {
-  const shown = found.route === null ? '' : routeKey(routeMeta(found.route));
+  const shown = found.route === null ? '' : routeIcaoKey(found.route);
   const texts = found.seen.flatMap(json => {
     const m = routeMeta(json);
-    return m.origin && m.destination && routeKey(m) !== shown
+    return m.origin && m.destination && routeIcaoKey(json) !== shown
       ? [routeText(m, sourceOf(json))]
       : [];
   });
@@ -558,8 +584,8 @@ const metaFrom = (found: FoundMeta, p: Plane): PlaneMeta => {
   const primary = parsed(found.aircraft, hasAircraft, aircraftMeta);
   const extra = parsed(found.altAircraft, hasAircraft, aircraftMeta);
   return {
-    version: 13,
-    checked: true,
+    version: META_VERSION,
+    ...(found.routeFailed ? {} : { checked: true }),
     ...parsed(found.route, hasRoute, routeMeta),
     ...airlineOf(found),
     ...(found.route === null ? {} : { routeSource: sourceOf(found.route) }),
@@ -573,8 +599,9 @@ const metaFrom = (found: FoundMeta, p: Plane): PlaneMeta => {
   };
 };
 
-// The combined adsbdb answer is best. Standalone callsign, hex/registration, hexdb aircraft and
-// hexdb routes fill the gaps; hexdb also supplies a flag when adsbdb only knows a leasing owner.
+// hexdb's route, then the combined adsbdb answer; the best-fitting route wins (routeScore).
+// Standalone callsign, hex/registration and hexdb aircraft fill the gaps; hexdb also supplies a
+// flag when adsbdb only knows a leasing owner.
 // A last callsign retry with that flag catches stale operator prefixes generically.
 export async function loadPlaneMeta(
   p: Plane,
@@ -587,11 +614,13 @@ export async function loadPlaneMeta(
     altAircraft: null,
     airline: null,
     completed: false,
+    routeFailed: false,
   };
   const at: Fix | null = validCoords(p) && {
     at: { lat: p.lat, lon: p.lon },
     track: p.track,
     onGround: p.onGround,
+    altitudeFt: p.altitudeFt,
   };
   await runAttempts(found, attemptsFor(p), at);
   if (found.route === null) {
@@ -682,6 +711,34 @@ console.assert(
       { at: { lat: 47.6, lon: 7.52 }, track: null, onGround: true },
     ) !== null &&
     routeScore({ origin: { iata: 'ZRH' }, destination: { iata: 'CDG' } }, null) === 0 &&
+    routeScore(
+      { origin: { iata: 'ZRH' }, destination: { iata: 'CDG' } },
+      { at: { lat: 47.6, lon: 7.5 }, track: null, onGround: false },
+    ) === UNKNOWN_SCORE &&
+    // Climbing out of Basel at 8,000 ft: a route from Mollis is rejected, one from Basel is not.
+    routeScore(
+      {
+        origin: { latitude: 47.08, longitude: 9.06 },
+        destination: { latitude: 47.6, longitude: 16.57 },
+      },
+      { at: { lat: 47.67, lon: 7.52 }, track: 77, onGround: false, altitudeFt: 8000 },
+    ) === null &&
+    routeScore(
+      {
+        origin: { latitude: 47.59, longitude: 7.53 },
+        destination: { latitude: 48.11, longitude: 16.57 },
+      },
+      { at: { lat: 47.67, lon: 7.52 }, track: 77, onGround: false, altitudeFt: 8000 },
+    ) !== null &&
+    routeIcaoKey({ origin: { iata: null, icao: 'LFSB' }, destination: { icao: 'LOWW' } }) ===
+      routeIcaoKey({
+        response: {
+          flightroute: {
+            origin: { iata_code: 'BSL', icao_code: 'LFSB' },
+            destination: { icao_code: 'LOWW' },
+          },
+        },
+      }) &&
     first('', 'XYZ') === 'XYZ' &&
     first(undefined, '') === '' &&
     alternativeCall('ABC123', 'XYZ') === 'XYZ123' &&
@@ -711,6 +768,7 @@ console.assert(
         },
         airline: null,
         completed: true,
+        routeFailed: false,
       },
       {} as Plane,
     ).operator === 'Operator',
@@ -821,13 +879,16 @@ console.assert(
     routeState() === 'pending' &&
     routeState({ at: 0, origin: 'A', destination: 'B', routeSource: 'adsbdb' }) === 'adsbdb' &&
     otherRoutesOf({
-      route: { origin: { iata: 'AAA' }, destination: { iata: 'BBB' } },
+      route: { origin: { iata: 'AAA', icao: 'XAAA' }, destination: { icao: 'XBBB' } },
       routeScore: 0,
       seen: [
-        { origin: { iata: 'AAA' }, destination: { iata: 'BBB' } },
+        { origin: { iata: 'AAA', icao: 'XAAA' }, destination: { icao: 'XBBB' } },
         {
           response: {
-            flightroute: { origin: { iata_code: 'AAA' }, destination: { icao_code: 'CCC' } },
+            flightroute: {
+              origin: { iata_code: 'AAA', icao_code: 'XAAA' },
+              destination: { icao_code: 'XCCC' },
+            },
           },
         },
       ],
@@ -835,7 +896,8 @@ console.assert(
       altAircraft: null,
       airline: null,
       completed: true,
-    }).join() === 'AAA\n→ CCC\n(adsbdb)' &&
+      routeFailed: false,
+    }).join() === 'AAA\n→ XCCC\n(adsbdb)' &&
     routeLabel({ at: 0, checked: true }) === 'no scheduled route' &&
     routeLabel({ at: 0 }) === '' &&
     routeLabel({ at: 0, origin: 'AAA', destination: 'BBB', routeSource: 'hexdb' }) ===

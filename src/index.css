@@ -1187,6 +1187,25 @@ button:disabled {
   color: var(--on-late);
 }
 
+/* The other source gave a different route: a corner in that source's colour. */
+.tile.plane.disputed::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 26px;
+  height: 26px;
+  clip-path: polygon(0 0, 100% 0, 100% 100%);
+}
+
+.tile.plane.src-hexdb.disputed::after {
+  background: var(--late);
+}
+
+.tile.plane.src-adsbdb.disputed::after {
+  background: var(--accent);
+}
+
 .tile.plane.src-none {
   background: var(--bus);
   color: #fff;

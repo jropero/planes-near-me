@@ -152,6 +152,8 @@ function PlaneRow({
   const panelId = useId();
   const headline = headlineFor(p, meta);
   const state = routeState(meta);
+  // Another source gave a different route: the tile gets a corner in that source's colour.
+  const disputed = (state === 'hexdb' || state === 'adsbdb') && !!meta?.otherRoutes?.length;
   const detail = [
     p.callsign || 'no callsign',
     meta?.aircraft || p.type,
@@ -164,12 +166,12 @@ function PlaneRow({
     <section className="plane">
       <button
         className="group plane-row tilt"
-        aria-label={`Details for ${p.callsign || p.hex}`}
+        aria-label={`Details for ${p.callsign || p.hex}${disputed ? ', sources disagree on the route' : ''}`}
         aria-expanded={open}
         aria-controls={panelId}
         onClick={onToggle}
       >
-        <span className={`tile plane src-${state}`}>
+        <span className={`tile plane src-${state}${disputed ? ' disputed' : ''}`}>
           <b>{p.callsign || p.hex.toUpperCase().slice(0, 6)}</b>
           <small>{STATE_LABEL[state]}</small>
         </span>
