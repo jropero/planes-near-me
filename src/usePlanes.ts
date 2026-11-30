@@ -49,7 +49,7 @@ export function usePlanes(active: boolean) {
     const cached = metaRef.current[p.hex];
     return (
       !!cached &&
-      cached.version === 6 &&
+      cached.version === 7 &&
       cached.checked === true &&
       (p.callsign ? cached.callsign === p.callsign : !cached.callsign)
     );

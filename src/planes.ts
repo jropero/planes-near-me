@@ -428,20 +428,44 @@ const isComplete = (found: FoundMeta, needRoute: boolean): boolean => {
   return found.aircraft !== null && (!needRoute || found.route !== null) && flag !== '';
 };
 
-const absorb = (found: FoundMeta, json: unknown, needRoute: boolean): boolean => {
-  if (hasRoute(json) && found.route === null) found.route = json;
+// Route databases can keep an old schedule for a callsign. A route only fits if the aircraft is
+// roughly on the way between its airports; unknown airport positions get the benefit of the doubt.
+const airportCoords = (v: unknown): Coords | null => {
+  const a = record(v);
+  return a ? validCoords({ lat: a.latitude, lon: a.longitude }) : null;
+};
+
+export function routeFits(json: unknown, at: Coords | null): boolean {
+  const route = hasAdsRoute(json) ? responseObject(json)?.flightroute : json;
+  const o = airportCoords(record(route)?.origin);
+  const d = airportCoords(record(route)?.destination);
+  if (!at || !o || !d) return true;
+  return distanceKm(o, at) + distanceKm(at, d) <= distanceKm(o, d) * 1.3 + 100;
+}
+
+const absorb = (
+  found: FoundMeta,
+  json: unknown,
+  needRoute: boolean,
+  at: Coords | null,
+): boolean => {
+  if (hasRoute(json) && found.route === null && routeFits(json, at)) found.route = json;
   storeAircraft(found, json);
   return isComplete(found, needRoute);
 };
 
-const runAttempts = async (found: FoundMeta, attempts: MetaAttempt[]): Promise<void> => {
+const runAttempts = async (
+  found: FoundMeta,
+  attempts: MetaAttempt[],
+  at: Coords | null,
+): Promise<void> => {
   for (const attempt of attempts) {
     const json = await fetchMeta(attempt.kind, attempt.id, attempt.call);
     if (json === null) continue;
     found.completed = true;
     const needRoute =
       attempt.call !== '' || attempt.kind === 'call' || attempt.kind === 'route';
-    if (absorb(found, json, needRoute)) break;
+    if (absorb(found, json, needRoute, at)) break;
   }
 };
 
@@ -456,7 +480,7 @@ const metaFrom = (found: FoundMeta, p: Plane): PlaneMeta => {
   const primary = parsed(found.aircraft, hasAircraft, aircraftMeta);
   const extra = parsed(found.altAircraft, hasAircraft, aircraftMeta);
   return {
-    version: 6,
+    version: 7,
     checked: true,
     ...parsed(found.route, hasRoute, routeMeta),
     aircraft: first(primary.aircraft, extra.aircraft),
@@ -479,9 +503,14 @@ export async function loadPlaneMeta(
     altAircraft: null,
     completed: false,
   };
-  await runAttempts(found, attemptsFor(p));
+  const at = validCoords(p);
+  await runAttempts(found, attemptsFor(p), at);
   if (found.route === null) {
-    await runAttempts(found, derivedAttempts(p.callsign, found.aircraft, found.altAircraft));
+    await runAttempts(
+      found,
+      derivedAttempts(p.callsign, found.aircraft, found.altAircraft),
+      at,
+    );
   }
   if (!found.completed) return null;
   return { hex: p.hex, meta: metaFrom(found, p) };
@@ -504,6 +533,21 @@ console.assert(
     hasRoute({ origin: { iata: 'ZRH' }, destination: { iata: 'CDG' } }) &&
     hasAircraft({ registration: 'G-EZUR' }) &&
     !hasAircraft({ response: 'unknown aircraft' }) &&
+    !routeFits(
+      {
+        origin: { latitude: 51.1, longitude: 16.9 },
+        destination: { latitude: 50, longitude: 8.6 },
+      },
+      { lat: 45.5, lon: 8.2 },
+    ) &&
+    routeFits(
+      {
+        origin: { latitude: 50, longitude: 8.6 },
+        destination: { latitude: 45.2, longitude: 7.6 },
+      },
+      { lat: 45.5, lon: 8.2 },
+    ) &&
+    routeFits({ origin: { iata: 'ZRH' }, destination: { iata: 'CDG' } }, { lat: 0, lon: 0 }) &&
     first('', 'XYZ') === 'XYZ' &&
     first(undefined, '') === '' &&
     alternativeCall('ABC123', 'XYZ') === 'XYZ123' &&
