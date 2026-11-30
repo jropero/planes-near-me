@@ -37,6 +37,7 @@ export type PlaneMeta = {
   operator?: string;
   country?: string;
   routeSource?: string; // service the route came from
+  otherRoutes?: string[]; // routes other sources gave that differ from the one shown
   sources?: string[]; // services that returned any record for this plane
 };
 
@@ -361,6 +362,7 @@ const aircraftMeta = (json: unknown): PlaneMeta =>
 type FoundMeta = {
   route: unknown;
   routeScore: number;
+  seen: unknown[]; // every route answer, chosen or not
   aircraft: unknown;
   altAircraft: unknown;
   airline: unknown; // any adsbdb route answer: its airline holds even when the route is stale
@@ -442,6 +444,7 @@ type Fix = { at: Coords; track: number | null; onGround: boolean };
 
 const NEAR_KM = 60;
 const TIE_KM = 25;
+const GROUND_KM = 20;
 
 // Far from both airports, an aircraft in flight must be heading broadly towards the destination.
 // Close to either one it may be departing, circling or approaching, so any track is allowed.
@@ -459,6 +462,10 @@ export function routeScore(json: unknown, fix: Fix | null): number | null {
   const o = airportCoords(record(route)?.origin);
   const d = airportCoords(record(route)?.destination);
   if (!fix || !o || !d) return 0;
+  // An aircraft on the ground is at one of its airports; a detour score cannot tell, because
+  // a wrong airport can lie almost on the line behind the real one.
+  const closest = Math.min(distanceKm(o, fix.at), distanceKm(d, fix.at));
+  if (fix.onGround && closest > GROUND_KM) return null;
   const direct = distanceKm(o, d);
   const detour = distanceKm(o, fix.at) + distanceKm(fix.at, d) - direct;
   return detour <= direct * 0.3 + 100 && headsTowards(fix, o, d) ? detour : null;
@@ -475,6 +482,7 @@ const absorb = (
   at: Fix | null,
 ): boolean => {
   if (hasAdsRoute(json) && found.airline === null) found.airline = json;
+  if (hasRoute(json)) found.seen.push(json);
   const score = hasRoute(json) ? routeScore(json, at) : null;
   if (betterRoute(found, score)) {
     found.route = json;
@@ -515,6 +523,32 @@ const sourcesOf = (found: FoundMeta): string[] =>
     .map(sourceOf)
     .filter((name, i, all) => all.indexOf(name) === i);
 
+const airportCode = (v?: string): string => v?.split(' ')[0] ?? '';
+const routeKey = (m: PlaneMeta): string =>
+  `${airportCode(m.origin)}>${airportCode(m.destination)}`;
+
+// One airport per line: long airport names wrap badly in a narrow column.
+const routeText = (m: PlaneMeta, source: string): string =>
+  `${m.origin}\n→ ${m.destination}${source ? `\n(${source})` : ''}`;
+
+// Routes the other sources gave for the same flight when they differ from the one shown,
+// so they can be checked by hand.
+const otherRoutesOf = (found: FoundMeta): string[] => {
+  const shown = found.route === null ? '' : routeKey(routeMeta(found.route));
+  const texts = found.seen.flatMap(json => {
+    const m = routeMeta(json);
+    return m.origin && m.destination && routeKey(m) !== shown
+      ? [routeText(m, sourceOf(json))]
+      : [];
+  });
+  return texts.filter((t, i) => texts.indexOf(t) === i);
+};
+
+const otherRoutesField = (found: FoundMeta): Pick<PlaneMeta, 'otherRoutes'> => {
+  const otherRoutes = otherRoutesOf(found);
+  return otherRoutes.length > 0 ? { otherRoutes } : {};
+};
+
 const airlineOf = (found: FoundMeta): Pick<PlaneMeta, 'airline'> => {
   const airline = parsed(found.airline, hasAdsRoute, callMeta).airline;
   return airline ? { airline } : {};
@@ -524,12 +558,13 @@ const metaFrom = (found: FoundMeta, p: Plane): PlaneMeta => {
   const primary = parsed(found.aircraft, hasAircraft, aircraftMeta);
   const extra = parsed(found.altAircraft, hasAircraft, aircraftMeta);
   return {
-    version: 11,
+    version: 13,
     checked: true,
     ...parsed(found.route, hasRoute, routeMeta),
     ...airlineOf(found),
     ...(found.route === null ? {} : { routeSource: sourceOf(found.route) }),
     sources: sourcesOf(found),
+    ...otherRoutesField(found),
     aircraft: first(primary.aircraft, extra.aircraft),
     registration: first(primary.registration, extra.registration),
     operator: chooseOperator(found, primary, extra),
@@ -547,6 +582,7 @@ export async function loadPlaneMeta(
   const found: FoundMeta = {
     route: null,
     routeScore: 0,
+    seen: [],
     aircraft: null,
     altAircraft: null,
     airline: null,
@@ -630,6 +666,21 @@ console.assert(
         },
         { at: { lat: 47.67, lon: 7.52 }, track: 77, onGround: false },
       ) ?? 0) &&
+    // On the ground at Basel: a route ending at a far airport is rejected, one ending here is not.
+    routeScore(
+      {
+        origin: { latitude: 51.15, longitude: -0.19 },
+        destination: { latitude: 47.08, longitude: 9.06 },
+      },
+      { at: { lat: 47.6, lon: 7.52 }, track: null, onGround: true },
+    ) === null &&
+    routeScore(
+      {
+        origin: { latitude: 51.15, longitude: -0.19 },
+        destination: { latitude: 47.59, longitude: 7.53 },
+      },
+      { at: { lat: 47.6, lon: 7.52 }, track: null, onGround: true },
+    ) !== null &&
     routeScore({ origin: { iata: 'ZRH' }, destination: { iata: 'CDG' } }, null) === 0 &&
     first('', 'XYZ') === 'XYZ' &&
     first(undefined, '') === '' &&
@@ -647,6 +698,7 @@ console.assert(
       {
         route: null,
         routeScore: 0,
+        seen: [],
         aircraft: {
           response: {
             aircraft: { registration: 'REG-123', registered_owner: 'Leasing trust' },
@@ -713,11 +765,7 @@ export const routeState = (meta?: PlaneMeta): RouteState => {
 
 // Shown in the details when a finished lookup found no route in any source.
 export const routeLabel = (meta?: PlaneMeta): string => {
-  if (meta?.origin && meta?.destination) {
-    // One airport per line: long airport names wrap badly in a right-aligned column.
-    const route = `${meta.origin}\n→ ${meta.destination}`;
-    return meta.routeSource ? `${route}\n(${meta.routeSource})` : route;
-  }
+  if (meta?.origin && meta?.destination) return routeText(meta, meta.routeSource ?? '');
   return meta?.checked ? 'no scheduled route' : '';
 };
 
@@ -772,6 +820,22 @@ console.assert(
     routeState({ at: 0, checked: true }) === 'none' &&
     routeState() === 'pending' &&
     routeState({ at: 0, origin: 'A', destination: 'B', routeSource: 'adsbdb' }) === 'adsbdb' &&
+    otherRoutesOf({
+      route: { origin: { iata: 'AAA' }, destination: { iata: 'BBB' } },
+      routeScore: 0,
+      seen: [
+        { origin: { iata: 'AAA' }, destination: { iata: 'BBB' } },
+        {
+          response: {
+            flightroute: { origin: { iata_code: 'AAA' }, destination: { icao_code: 'CCC' } },
+          },
+        },
+      ],
+      aircraft: null,
+      altAircraft: null,
+      airline: null,
+      completed: true,
+    }).join() === 'AAA\n→ CCC\n(adsbdb)' &&
     routeLabel({ at: 0, checked: true }) === 'no scheduled route' &&
     routeLabel({ at: 0 }) === '' &&
     routeLabel({ at: 0, origin: 'AAA', destination: 'BBB', routeSource: 'hexdb' }) ===

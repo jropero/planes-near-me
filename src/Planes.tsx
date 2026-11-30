@@ -89,6 +89,7 @@ function PlaneDetails({
           ['flight', p.callsign || 'unknown'],
           ['airline', meta?.airline ?? '—'],
           ['route', routeLabel(meta)],
+          ['other route', meta?.otherRoutes?.join('\n\n') ?? ''],
           ['operator', meta?.operator ?? '—'],
           ['country', meta?.country ?? '—'],
           ['aircraft', meta?.aircraft || p.type || '—'],
