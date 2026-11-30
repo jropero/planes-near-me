@@ -85,7 +85,7 @@ export function bearing(a: Coords, b: Coords): number {
   const x =
     Math.cos(rad(a.lat)) * Math.sin(rad(b.lat)) -
     Math.sin(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.cos(dLon);
-  return (Math.atan2(y, x) * 180) / Math.PI + 360;
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
 }
 
 const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;
@@ -435,19 +435,30 @@ const airportCoords = (v: unknown): Coords | null => {
   return a ? validCoords({ lat: a.latitude, lon: a.longitude }) : null;
 };
 
-export function routeFits(json: unknown, at: Coords | null): boolean {
+type Fix = { at: Coords; track: number | null; onGround: boolean };
+
+// Far from the destination, an aircraft in flight must be heading broadly towards it.
+const headsTowards = (fix: Fix, dest: Coords): boolean => {
+  if (fix.track === null || fix.onGround || distanceKm(fix.at, dest) < 50) return true;
+  const diff = Math.abs(((((bearing(fix.at, dest) - fix.track) % 360) + 540) % 360) - 180);
+  return diff <= 100;
+};
+
+export function routeFits(json: unknown, fix: Fix | null): boolean {
   const route = hasAdsRoute(json) ? responseObject(json)?.flightroute : json;
   const o = airportCoords(record(route)?.origin);
   const d = airportCoords(record(route)?.destination);
-  if (!at || !o || !d) return true;
-  return distanceKm(o, at) + distanceKm(at, d) <= distanceKm(o, d) * 1.3 + 100;
+  if (!fix || !o || !d) return true;
+  const onTheWay =
+    distanceKm(o, fix.at) + distanceKm(fix.at, d) <= distanceKm(o, d) * 1.3 + 100;
+  return onTheWay && headsTowards(fix, d);
 }
 
 const absorb = (
   found: FoundMeta,
   json: unknown,
   needRoute: boolean,
-  at: Coords | null,
+  at: Fix | null,
 ): boolean => {
   if (hasRoute(json) && found.route === null && routeFits(json, at)) found.route = json;
   storeAircraft(found, json);
@@ -457,7 +468,7 @@ const absorb = (
 const runAttempts = async (
   found: FoundMeta,
   attempts: MetaAttempt[],
-  at: Coords | null,
+  at: Fix | null,
 ): Promise<void> => {
   for (const attempt of attempts) {
     const json = await fetchMeta(attempt.kind, attempt.id, attempt.call);
@@ -480,7 +491,7 @@ const metaFrom = (found: FoundMeta, p: Plane): PlaneMeta => {
   const primary = parsed(found.aircraft, hasAircraft, aircraftMeta);
   const extra = parsed(found.altAircraft, hasAircraft, aircraftMeta);
   return {
-    version: 7,
+    version: 8,
     checked: true,
     ...parsed(found.route, hasRoute, routeMeta),
     aircraft: first(primary.aircraft, extra.aircraft),
@@ -503,7 +514,11 @@ export async function loadPlaneMeta(
     altAircraft: null,
     completed: false,
   };
-  const at = validCoords(p);
+  const at: Fix | null = validCoords(p) && {
+    at: { lat: p.lat, lon: p.lon },
+    track: p.track,
+    onGround: p.onGround,
+  };
   await runAttempts(found, attemptsFor(p), at);
   if (found.route === null) {
     await runAttempts(
@@ -538,16 +553,23 @@ console.assert(
         origin: { latitude: 51.1, longitude: 16.9 },
         destination: { latitude: 50, longitude: 8.6 },
       },
-      { lat: 45.5, lon: 8.2 },
+      { at: { lat: 45.5, lon: 8.2 }, track: 217, onGround: false },
     ) &&
     routeFits(
       {
         origin: { latitude: 50, longitude: 8.6 },
         destination: { latitude: 45.2, longitude: 7.6 },
       },
-      { lat: 45.5, lon: 8.2 },
+      { at: { lat: 45.5, lon: 8.2 }, track: 217, onGround: false },
     ) &&
-    routeFits({ origin: { iata: 'ZRH' }, destination: { iata: 'CDG' } }, { lat: 0, lon: 0 }) &&
+    !routeFits(
+      {
+        origin: { latitude: 49, longitude: 2.5 },
+        destination: { latitude: 23, longitude: -82.4 },
+      },
+      { at: { lat: 47.65, lon: 7.5 }, track: 123, onGround: false },
+    ) &&
+    routeFits({ origin: { iata: 'ZRH' }, destination: { iata: 'CDG' } }, null) &&
     first('', 'XYZ') === 'XYZ' &&
     first(undefined, '') === '' &&
     alternativeCall('ABC123', 'XYZ') === 'XYZ123' &&
