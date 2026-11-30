@@ -360,6 +360,7 @@ type FoundMeta = {
   route: unknown;
   aircraft: unknown;
   altAircraft: unknown;
+  airline: unknown; // any adsbdb route answer: its airline holds even when the route is stale
   completed: boolean;
 };
 
@@ -373,11 +374,13 @@ const first = (...values: (string | undefined)[]): string => values.find(Boolean
 
 type MetaAttempt = { kind: MetaKind; id: string; call: string };
 
-// adsbdb is tried first; hexdb only fills what it misses. Each row stops once it has both
+// hexdb's route is tried first, then adsbdb; each fills what the other misses. Each row stops once it has both
 // halves and an operator flag, so a complete combined answer costs one request.
 const attemptsFor = (p: Plane): MetaAttempt[] => {
   const attempts: MetaAttempt[] = [];
   if (p.callsign) {
+    // hexdb's routes were fresher than adsbdb's in a 100 km comparison, so it wins ties.
+    attempts.push({ kind: 'route', id: p.callsign, call: '' });
     attempts.push({ kind: 'aircraft', id: p.hex, call: p.callsign });
     attempts.push({ kind: 'call', id: p.callsign, call: '' });
   }
@@ -386,9 +389,6 @@ const attemptsFor = (p: Plane): MetaAttempt[] => {
     attempts.push({ kind: 'aircraft', id: p.registration, call: '' });
   }
   attempts.push({ kind: 'hexdb', id: p.hex, call: '' });
-  if (p.callsign) {
-    attempts.push({ kind: 'route', id: p.callsign, call: '' });
-  }
   return attempts;
 };
 
@@ -460,6 +460,7 @@ const absorb = (
   needRoute: boolean,
   at: Fix | null,
 ): boolean => {
+  if (hasAdsRoute(json) && found.airline === null) found.airline = json;
   if (hasRoute(json) && found.route === null && routeFits(json, at)) found.route = json;
   storeAircraft(found, json);
   return isComplete(found, needRoute);
@@ -487,13 +488,19 @@ const chooseOperator = (found: FoundMeta, primary: PlaneMeta, extra: PlaneMeta):
     : first(primary.operator, extra.operator);
 };
 
+const airlineOf = (found: FoundMeta): Pick<PlaneMeta, 'airline'> => {
+  const airline = parsed(found.airline, hasAdsRoute, callMeta).airline;
+  return airline ? { airline } : {};
+};
+
 const metaFrom = (found: FoundMeta, p: Plane): PlaneMeta => {
   const primary = parsed(found.aircraft, hasAircraft, aircraftMeta);
   const extra = parsed(found.altAircraft, hasAircraft, aircraftMeta);
   return {
-    version: 8,
+    version: 9,
     checked: true,
     ...parsed(found.route, hasRoute, routeMeta),
+    ...airlineOf(found),
     aircraft: first(primary.aircraft, extra.aircraft),
     registration: first(primary.registration, extra.registration),
     operator: chooseOperator(found, primary, extra),
@@ -512,6 +519,7 @@ export async function loadPlaneMeta(
     route: null,
     aircraft: null,
     altAircraft: null,
+    airline: null,
     completed: false,
   };
   const at: Fix | null = validCoords(p) && {
@@ -595,6 +603,7 @@ console.assert(
           registered_owner: 'Operator',
           operator_flag_code: 'XYZ',
         },
+        airline: null,
         completed: true,
       },
       {} as Plane,
