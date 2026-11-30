@@ -1210,9 +1210,10 @@ button:disabled {
 }
 
 .plane-details .facts dd {
-  text-align: right;
+  text-align: left;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
+  white-space: pre-line;
 }
 
 .plane-details .links {

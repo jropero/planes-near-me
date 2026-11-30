@@ -665,8 +665,9 @@ export const adsbUrl = (p: Plane): string =>
 // Shown in the details when a finished lookup found no route in any source.
 export const routeLabel = (meta?: PlaneMeta): string => {
   if (meta?.origin && meta?.destination) {
-    const route = `${meta.origin} → ${meta.destination}`;
-    return meta.routeSource ? `${route} (${meta.routeSource})` : route;
+    // One airport per line: long airport names wrap badly in a right-aligned column.
+    const route = `${meta.origin}\n→ ${meta.destination}`;
+    return meta.routeSource ? `${route}\n(${meta.routeSource})` : route;
   }
   return meta?.checked ? 'no scheduled route' : '';
 };
@@ -722,7 +723,7 @@ console.assert(
     routeLabel({ at: 0, checked: true }) === 'no scheduled route' &&
     routeLabel({ at: 0 }) === '' &&
     routeLabel({ at: 0, origin: 'AAA', destination: 'BBB', routeSource: 'hexdb' }) ===
-      'AAA → BBB (hexdb)' &&
+      'AAA\n→ BBB\n(hexdb)' &&
     headlineFor({ hex: '123456', type: 'T999' } as Plane, {
       at: 0,
       registration: 'REG-123',
