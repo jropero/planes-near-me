@@ -15,6 +15,8 @@ import {
   fr24Url,
   headlineFor,
   routeLabel,
+  routeState,
+  type RouteState,
   hhmm,
   lastSeen,
   registryLink,
@@ -126,6 +128,13 @@ function PlaneDetails({
   );
 }
 
+const STATE_LABEL: Record<RouteState, string> = {
+  hexdb: 'hexdb',
+  adsbdb: 'adsbdb',
+  none: 'no route',
+  pending: 'flight',
+};
+
 function PlaneRow({
   p,
   meta,
@@ -141,10 +150,12 @@ function PlaneRow({
 }) {
   const panelId = useId();
   const headline = headlineFor(p, meta);
+  const state = routeState(meta);
   const detail = [
     p.callsign || 'no callsign',
     meta?.aircraft || p.type,
     meta?.registration || p.registration,
+    p.onGround ? 'on ground' : '',
   ]
     .filter(Boolean)
     .join(' · ');
@@ -157,9 +168,9 @@ function PlaneRow({
         aria-controls={panelId}
         onClick={onToggle}
       >
-        <span className={`tile plane${p.onGround ? ' ground' : ''}`}>
+        <span className={`tile plane src-${state}`}>
           <b>{p.callsign || p.hex.toUpperCase().slice(0, 6)}</b>
-          <small>flight</small>
+          <small>{STATE_LABEL[state]}</small>
         </span>
         <span className="deps">
           <span className="dest">{headline}</span>

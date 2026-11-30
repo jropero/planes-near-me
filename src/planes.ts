@@ -662,6 +662,14 @@ export const adsbUrl = (p: Plane): string =>
   /^[0-9a-f]{6}$/.test(p.hex) ? `${ADSB_HOME}?hex=${p.hex}` : ADSB_HOME;
 
 // Prefer an identified airline, route or registration over a bare ICAO type code in the list.
+// Where a row's route came from, for the tile colour and label: 'pending' until a lookup ends.
+export type RouteState = 'hexdb' | 'adsbdb' | 'none' | 'pending';
+export const routeState = (meta?: PlaneMeta): RouteState => {
+  if (meta?.origin && meta?.destination)
+    return meta.routeSource === 'adsbdb' ? 'adsbdb' : 'hexdb';
+  return meta?.checked ? 'none' : 'pending';
+};
+
 // Shown in the details when a finished lookup found no route in any source.
 export const routeLabel = (meta?: PlaneMeta): string => {
   if (meta?.origin && meta?.destination) {
@@ -720,6 +728,9 @@ console.assert(
     registryLink({ hex: '800001' } as Plane, '') === null &&
     registrationSearchUrl('REG-123') ===
       `${REG_SEARCH}${encodeURIComponent('REG-123 aircraft')}` &&
+    routeState({ at: 0, checked: true }) === 'none' &&
+    routeState() === 'pending' &&
+    routeState({ at: 0, origin: 'A', destination: 'B', routeSource: 'adsbdb' }) === 'adsbdb' &&
     routeLabel({ at: 0, checked: true }) === 'no scheduled route' &&
     routeLabel({ at: 0 }) === '' &&
     routeLabel({ at: 0, origin: 'AAA', destination: 'BBB', routeSource: 'hexdb' }) ===

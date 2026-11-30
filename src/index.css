@@ -1181,9 +1181,21 @@ button:disabled {
   color: var(--on-accent);
 }
 
-.tile.plane.ground {
+/* Tile colour = where the route came from (the tile label names it too). */
+.tile.plane.src-adsbdb {
+  background: var(--late);
+  color: var(--on-late);
+}
+
+.tile.plane.src-none {
   background: var(--bus);
   color: #fff;
+}
+
+.tile.plane.src-pending {
+  background: var(--bar);
+  color: var(--fg);
+  box-shadow: inset 0 0 0 2px var(--muted);
 }
 
 .tile.plane b {
