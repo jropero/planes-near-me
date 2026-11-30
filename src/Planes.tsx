@@ -132,6 +132,7 @@ function PlaneDetails({
 const STATE_LABEL: Record<RouteState, string> = {
   hexdb: 'hexdb',
   adsbdb: 'adsbdb',
+  unverified: 'unverified',
   none: 'no route',
   pending: 'flight',
 };

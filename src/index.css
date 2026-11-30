@@ -1206,6 +1206,13 @@ button:disabled {
   background: var(--accent);
 }
 
+.tile.plane.src-unverified {
+  background: var(--bus);
+  color: #fff;
+  outline: 2px dashed #fff;
+  outline-offset: -6px;
+}
+
 .tile.plane.src-none {
   background: var(--bus);
   color: #fff;

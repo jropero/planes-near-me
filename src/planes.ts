@@ -40,6 +40,7 @@ export type PlaneMeta = {
   operator?: string;
   country?: string;
   routeSource?: string; // service the route came from
+  unverified?: boolean; // every route failed the position check; this is the closest one
   otherRoutes?: string[]; // routes other sources gave that differ from the one shown
   sources?: string[]; // services that returned any record for this plane
 };
@@ -474,17 +475,35 @@ const nearAirport = (fix: Fix, o: Coords, d: Coords): boolean => {
 
 // Extra distance flown via the aircraft's position compared with the direct leg (0 = on the
 // great circle), or null when the route cannot be this flight. Lower is a better fit.
+const routeEnds = (json: unknown): { o: Coords | null; d: Coords | null } => {
+  const route = record(hasAdsRoute(json) ? responseObject(json)?.flightroute : json);
+  return { o: airportCoords(route?.origin), d: airportCoords(route?.destination) };
+};
+
+const detourKm = (o: Coords, d: Coords, at: Coords): number =>
+  distanceKm(o, at) + distanceKm(at, d) - distanceKm(o, d);
+
 export function routeScore(json: unknown, fix: Fix | null): number | null {
-  const route = hasAdsRoute(json) ? responseObject(json)?.flightroute : json;
-  const o = airportCoords(record(route)?.origin);
-  const d = airportCoords(record(route)?.destination);
+  const { o, d } = routeEnds(json);
   if (!fix) return 0;
   if (!o || !d) return UNKNOWN_SCORE;
   if (!nearAirport(fix, o, d)) return null;
-  const direct = distanceKm(o, d);
-  const detour = distanceKm(o, fix.at) + distanceKm(fix.at, d) - direct;
-  return detour <= direct * 0.3 + 100 && headsTowards(fix, o, d) ? detour : null;
+  const detour = detourKm(o, d, fix.at);
+  return detour <= distanceKm(o, d) * 0.3 + 100 && headsTowards(fix, o, d) ? detour : null;
 }
+
+// When every route failed the position check, the one with the smallest detour is still worth
+// showing, marked unverified, so it can be checked by hand.
+const closestRoute = (seen: unknown[], fix: Fix | null): unknown => {
+  const cost = (json: unknown): number => {
+    const { o, d } = routeEnds(json);
+    return fix && o && d ? detourKm(o, d, fix.at) : Infinity;
+  };
+  return seen.reduce<unknown>(
+    (best, json) => (best === null || cost(json) < cost(best) ? json : best),
+    null,
+  );
+};
 
 // The first fitting route (hexdb) stays unless a later one fits clearly better.
 const betterRoute = (found: FoundMeta, score: number | null): score is number =>
@@ -580,7 +599,19 @@ const airlineOf = (found: FoundMeta): Pick<PlaneMeta, 'airline'> => {
   return airline ? { airline } : {};
 };
 
-const metaFrom = (found: FoundMeta, p: Plane): PlaneMeta => {
+const fixOf = (p: Plane): Fix | null =>
+  validCoords(p) && {
+    at: { lat: p.lat, lon: p.lon },
+    track: p.track,
+    onGround: p.onGround,
+    altitudeFt: p.altitudeFt,
+  };
+
+const metaFrom = (original: FoundMeta, p: Plane): PlaneMeta => {
+  const unverified = original.route === null && original.seen.length > 0;
+  const found = unverified
+    ? { ...original, route: closestRoute(original.seen, fixOf(p)) }
+    : original;
   const primary = parsed(found.aircraft, hasAircraft, aircraftMeta);
   const extra = parsed(found.altAircraft, hasAircraft, aircraftMeta);
   return {
@@ -589,6 +620,7 @@ const metaFrom = (found: FoundMeta, p: Plane): PlaneMeta => {
     ...parsed(found.route, hasRoute, routeMeta),
     ...airlineOf(found),
     ...(found.route === null ? {} : { routeSource: sourceOf(found.route) }),
+    ...(unverified ? { unverified } : {}),
     sources: sourcesOf(found),
     ...otherRoutesField(found),
     aircraft: first(primary.aircraft, extra.aircraft),
@@ -616,12 +648,7 @@ export async function loadPlaneMeta(
     completed: false,
     routeFailed: false,
   };
-  const at: Fix | null = validCoords(p) && {
-    at: { lat: p.lat, lon: p.lon },
-    track: p.track,
-    onGround: p.onGround,
-    altitudeFt: p.altitudeFt,
-  };
+  const at = fixOf(p);
   await runAttempts(found, attemptsFor(p), at);
   if (found.route === null) {
     await runAttempts(
@@ -814,19 +841,25 @@ export const adsbUrl = (p: Plane): string =>
 
 // Prefer an identified airline, route or registration over a bare ICAO type code in the list.
 // Where a row's route came from, for the tile colour and label: 'pending' until a lookup ends.
-export type RouteState = 'hexdb' | 'adsbdb' | 'none' | 'pending';
+export type RouteState = 'hexdb' | 'adsbdb' | 'unverified' | 'none' | 'pending';
+const routeSourceState = (meta: PlaneMeta): RouteState => {
+  if (meta.unverified) return 'unverified';
+  return meta.routeSource === 'adsbdb' ? 'adsbdb' : 'hexdb';
+};
+
 export const routeState = (meta?: PlaneMeta): RouteState => {
-  if (meta?.origin && meta?.destination)
-    return meta.routeSource === 'adsbdb' ? 'adsbdb' : 'hexdb';
+  if (meta?.origin && meta.destination) return routeSourceState(meta);
   return meta?.checked ? 'none' : 'pending';
 };
 
 // Shown in the details when a finished lookup found no route in any source.
 export const routeLabel = (meta?: PlaneMeta): string => {
-  if (meta?.origin && meta?.destination) return routeText(meta, meta.routeSource ?? '');
-  return meta?.checked ? 'no scheduled route' : '';
+  if (!meta?.origin || !meta.destination) return meta?.checked ? 'no scheduled route' : '';
+  const source = meta.routeSource ?? '';
+  return routeText(meta, meta.unverified ? `${source}, unverified` : source);
 };
 
+// Prefer an identified airline, route or registration over a bare ICAO type code in the list.
 export const headlineFor = (p: Plane, meta?: PlaneMeta): string => {
   if (meta?.origin && meta?.destination) return `${meta.origin} → ${meta.destination}`;
   return (
@@ -875,6 +908,27 @@ console.assert(
     registryLink({ hex: '800001' } as Plane, '') === null &&
     registrationSearchUrl('REG-123') ===
       `${REG_SEARCH}${encodeURIComponent('REG-123 aircraft')}` &&
+    routeState({ at: 0, origin: 'A', destination: 'B', unverified: true }) === 'unverified' &&
+    routeLabel({
+      at: 0,
+      origin: 'A',
+      destination: 'B',
+      routeSource: 'hexdb',
+      unverified: true,
+    }) === 'A\n→ B\n(hexdb, unverified)' &&
+    closestRoute(
+      [
+        {
+          origin: { latitude: 47.08, longitude: 9.06 },
+          destination: { latitude: 50, longitude: 8.6 },
+        },
+        {
+          origin: { latitude: 47.59, longitude: 7.53 },
+          destination: { latitude: 50, longitude: 8.6 },
+        },
+      ],
+      { at: { lat: 47.6, lon: 7.5 }, track: null, onGround: false },
+    ) !== null &&
     routeState({ at: 0, checked: true }) === 'none' &&
     routeState() === 'pending' &&
     routeState({ at: 0, origin: 'A', destination: 'B', routeSource: 'adsbdb' }) === 'adsbdb' &&
