@@ -839,6 +839,13 @@ export const fr24Url = (p: Plane, registration = p.registration): string => {
 export const adsbUrl = (p: Plane): string =>
   /^[0-9a-f]{6}$/.test(p.hex) ? `${ADSB_HOME}?hex=${p.hex}` : ADSB_HOME;
 
+// A route is judged against the aircraft's position at lookup time. A row without a verified
+// route is looked up again after a while, because the aircraft has moved since (the answer is
+// cached by the proxy, so this costs no upstream request within a day).
+const RETRY_MS = 10 * 60 * 1000;
+export const routeSettled = (meta: PlaneMeta, now: number): boolean =>
+  (!!meta.origin && !!meta.destination && !meta.unverified) || now - meta.at < RETRY_MS;
+
 // Prefer an identified airline, route or registration over a bare ICAO type code in the list.
 // Where a row's route came from, for the tile colour and label: 'pending' until a lookup ends.
 export type RouteState = 'hexdb' | 'adsbdb' | 'unverified' | 'none' | 'pending';
@@ -929,6 +936,10 @@ console.assert(
       ],
       { at: { lat: 47.6, lon: 7.5 }, track: null, onGround: false },
     ) !== null &&
+    routeSettled({ at: 0, origin: 'A', destination: 'B' }, RETRY_MS * 2) &&
+    !routeSettled({ at: 0, origin: 'A', destination: 'B', unverified: true }, RETRY_MS * 2) &&
+    !routeSettled({ at: 0 }, RETRY_MS * 2) &&
+    routeSettled({ at: 0 }, 1000) &&
     routeState({ at: 0, checked: true }) === 'none' &&
     routeState() === 'pending' &&
     routeState({ at: 0, origin: 'A', destination: 'B', routeSource: 'adsbdb' }) === 'adsbdb' &&

@@ -7,6 +7,7 @@ import {
   loadPlaneMeta,
   loadSnapshot,
   META_VERSION,
+  routeSettled,
   parseRadius,
   parseSort,
   parseUnits,
@@ -45,13 +46,15 @@ export function usePlanes(active: boolean) {
   const metaRef = useRef(meta);
   const request = useRef('');
 
-  // A cached entry with an old version, or a different/new callsign, is stale and gets retried.
+  // A cached entry with an old version, a different/new callsign, or no verified route after
+  // RETRY_MS is stale and gets retried.
   const isFresh = useCallback((p: Plane) => {
     const cached = metaRef.current[p.hex];
     return (
       !!cached &&
       cached.version === META_VERSION &&
       cached.checked === true &&
+      routeSettled(cached, Date.now()) &&
       (p.callsign ? cached.callsign === p.callsign : !cached.callsign)
     );
   }, []);
