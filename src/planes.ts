@@ -360,6 +360,7 @@ const aircraftMeta = (json: unknown): PlaneMeta =>
 
 type FoundMeta = {
   route: unknown;
+  routeScore: number;
   aircraft: unknown;
   altAircraft: unknown;
   airline: unknown; // any adsbdb route answer: its airline holds even when the route is stale
@@ -439,22 +440,33 @@ const airportCoords = (v: unknown): Coords | null => {
 
 type Fix = { at: Coords; track: number | null; onGround: boolean };
 
-// Far from the destination, an aircraft in flight must be heading broadly towards it.
-const headsTowards = (fix: Fix, dest: Coords): boolean => {
-  if (fix.track === null || fix.onGround || distanceKm(fix.at, dest) < 50) return true;
-  const diff = Math.abs(((((bearing(fix.at, dest) - fix.track) % 360) + 540) % 360) - 180);
+const NEAR_KM = 60;
+const TIE_KM = 25;
+
+// Far from both airports, an aircraft in flight must be heading broadly towards the destination.
+// Close to either one it may be departing, circling or approaching, so any track is allowed.
+const headsTowards = (fix: Fix, o: Coords, d: Coords): boolean => {
+  const near = Math.min(distanceKm(fix.at, o), distanceKm(fix.at, d)) < NEAR_KM;
+  if (fix.track === null || fix.onGround || near) return true;
+  const diff = Math.abs(((((bearing(fix.at, d) - fix.track) % 360) + 540) % 360) - 180);
   return diff <= 100;
 };
 
-export function routeFits(json: unknown, fix: Fix | null): boolean {
+// Extra distance flown via the aircraft's position compared with the direct leg (0 = on the
+// great circle), or null when the route cannot be this flight. Lower is a better fit.
+export function routeScore(json: unknown, fix: Fix | null): number | null {
   const route = hasAdsRoute(json) ? responseObject(json)?.flightroute : json;
   const o = airportCoords(record(route)?.origin);
   const d = airportCoords(record(route)?.destination);
-  if (!fix || !o || !d) return true;
-  const onTheWay =
-    distanceKm(o, fix.at) + distanceKm(fix.at, d) <= distanceKm(o, d) * 1.3 + 100;
-  return onTheWay && headsTowards(fix, d);
+  if (!fix || !o || !d) return 0;
+  const direct = distanceKm(o, d);
+  const detour = distanceKm(o, fix.at) + distanceKm(fix.at, d) - direct;
+  return detour <= direct * 0.3 + 100 && headsTowards(fix, o, d) ? detour : null;
 }
+
+// The first fitting route (hexdb) stays unless a later one fits clearly better.
+const betterRoute = (found: FoundMeta, score: number | null): score is number =>
+  score !== null && (found.route === null || score + TIE_KM < found.routeScore);
 
 const absorb = (
   found: FoundMeta,
@@ -463,7 +475,11 @@ const absorb = (
   at: Fix | null,
 ): boolean => {
   if (hasAdsRoute(json) && found.airline === null) found.airline = json;
-  if (hasRoute(json) && found.route === null && routeFits(json, at)) found.route = json;
+  const score = hasRoute(json) ? routeScore(json, at) : null;
+  if (betterRoute(found, score)) {
+    found.route = json;
+    found.routeScore = score;
+  }
   storeAircraft(found, json);
   return isComplete(found, needRoute);
 };
@@ -508,7 +524,7 @@ const metaFrom = (found: FoundMeta, p: Plane): PlaneMeta => {
   const primary = parsed(found.aircraft, hasAircraft, aircraftMeta);
   const extra = parsed(found.altAircraft, hasAircraft, aircraftMeta);
   return {
-    version: 10,
+    version: 11,
     checked: true,
     ...parsed(found.route, hasRoute, routeMeta),
     ...airlineOf(found),
@@ -530,6 +546,7 @@ export async function loadPlaneMeta(
 ): Promise<{ hex: string; meta: PlaneMeta } | null> {
   const found: FoundMeta = {
     route: null,
+    routeScore: 0,
     aircraft: null,
     altAircraft: null,
     airline: null,
@@ -569,28 +586,51 @@ console.assert(
     hasRoute({ origin: { iata: 'ZRH' }, destination: { iata: 'CDG' } }) &&
     hasAircraft({ registration: 'G-EZUR' }) &&
     !hasAircraft({ response: 'unknown aircraft' }) &&
-    !routeFits(
+    routeScore(
       {
         origin: { latitude: 51.1, longitude: 16.9 },
         destination: { latitude: 50, longitude: 8.6 },
       },
       { at: { lat: 45.5, lon: 8.2 }, track: 217, onGround: false },
-    ) &&
-    routeFits(
+    ) === null &&
+    routeScore(
       {
         origin: { latitude: 50, longitude: 8.6 },
         destination: { latitude: 45.2, longitude: 7.6 },
       },
       { at: { lat: 45.5, lon: 8.2 }, track: 217, onGround: false },
-    ) &&
-    !routeFits(
+    ) !== null &&
+    routeScore(
       {
         origin: { latitude: 49, longitude: 2.5 },
         destination: { latitude: 23, longitude: -82.4 },
       },
       { at: { lat: 47.65, lon: 7.5 }, track: 123, onGround: false },
-    ) &&
-    routeFits({ origin: { iata: 'ZRH' }, destination: { iata: 'CDG' } }, null) &&
+    ) === null &&
+    // Departing: close to the origin any track is fine, and a nearer origin scores better.
+    routeScore(
+      {
+        origin: { latitude: 47.59, longitude: 7.53 },
+        destination: { latitude: 48.11, longitude: 16.57 },
+      },
+      { at: { lat: 47.67, lon: 7.52 }, track: 330, onGround: false },
+    ) !== null &&
+    (routeScore(
+      {
+        origin: { latitude: 47.59, longitude: 7.53 },
+        destination: { latitude: 48.11, longitude: 16.57 },
+      },
+      { at: { lat: 47.67, lon: 7.52 }, track: 77, onGround: false },
+    ) ?? 1e9) +
+      TIE_KM <
+      (routeScore(
+        {
+          origin: { latitude: 47.08, longitude: 9.06 },
+          destination: { latitude: 48.11, longitude: 16.57 },
+        },
+        { at: { lat: 47.67, lon: 7.52 }, track: 77, onGround: false },
+      ) ?? 0) &&
+    routeScore({ origin: { iata: 'ZRH' }, destination: { iata: 'CDG' } }, null) === 0 &&
     first('', 'XYZ') === 'XYZ' &&
     first(undefined, '') === '' &&
     alternativeCall('ABC123', 'XYZ') === 'XYZ123' &&
@@ -606,6 +646,7 @@ console.assert(
     metaFrom(
       {
         route: null,
+        routeScore: 0,
         aircraft: {
           response: {
             aircraft: { registration: 'REG-123', registered_owner: 'Leasing trust' },
