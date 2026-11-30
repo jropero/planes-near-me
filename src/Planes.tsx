@@ -181,7 +181,8 @@ function PlaneRow({
           <span className="headway">{detail}</span>
           <span className="dep">
             <span className="via">
-              {formatDistance(p.distanceKm, units)} · {formatTrack(p.bearing)}
+              {formatDistance(p.distanceKm, units)} · {formatTrack(p.bearing)} ·{' '}
+              {formatSpeed(p.groundSpeedKt, units)}
             </span>
             <span className="left">{formatAltitude(p.altitudeFt, units)}</span>
           </span>
