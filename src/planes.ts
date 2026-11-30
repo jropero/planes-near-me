@@ -25,7 +25,7 @@ export type Plane = {
 };
 
 // Bump when the lookup strategy changes so old client caches are retried.
-export const META_VERSION = 14;
+export const META_VERSION = 16;
 
 export type PlaneMeta = {
   at: number;
@@ -253,18 +253,40 @@ export async function fetchPlanes(here: Coords, radiusKm: number): Promise<Plane
 const META_KEY = 'meta';
 const META_TTL = 24 * 60 * 60 * 1000;
 
+const META_MAX = 1000;
+
+// Drops entries older than META_TTL and keeps at most META_MAX, newest first, so a long-open
+// app does not fill the localStorage quota.
+export function pruneMetaMap(
+  map: Record<string, unknown>,
+  now: number,
+): Record<string, PlaneMeta> {
+  const fresh = Object.entries(map).flatMap(([hex, value]): [string, PlaneMeta][] => {
+    const at = number(record(value)?.at);
+    return at !== null && now - at < META_TTL ? [[hex, value as PlaneMeta]] : [];
+  });
+  fresh.sort((a, b) => b[1].at - a[1].at);
+  return Object.fromEntries(fresh.slice(0, META_MAX));
+}
+
+console.assert(
+  Object.keys(
+    pruneMetaMap({ a: { at: 0 }, b: { at: META_TTL }, c: 'x' }, META_TTL + 1),
+  ).join() === 'b' &&
+    Object.keys(
+      pruneMetaMap(
+        Object.fromEntries(
+          Array.from({ length: META_MAX + 5 }, (_, i) => [`h${i}`, { at: i }]),
+        ),
+        META_MAX + 5,
+      ),
+    ).length === META_MAX,
+  'pruneMetaMap',
+);
+
 export function loadMetaMap(): Record<string, PlaneMeta> {
   const raw = record(loadJson<unknown>(META_KEY, {}));
-  if (!raw) return {};
-  return Object.fromEntries(
-    Object.entries(raw).flatMap(([hex, value]) => {
-      const meta = record(value);
-      const at = meta && number(meta.at);
-      return meta && at !== null && Date.now() - at < META_TTL
-        ? [[hex, value as PlaneMeta]]
-        : [];
-    }),
-  );
+  return raw ? pruneMetaMap(raw, Date.now()) : {};
 }
 
 export function saveMetaMap(map: Record<string, PlaneMeta>) {
@@ -445,13 +467,20 @@ const airportCoords = (v: unknown): Coords | null => {
   return a ? validCoords({ lat: a.latitude, lon: a.longitude }) : null;
 };
 
-type Fix = { at: Coords; track: number | null; onGround: boolean; altitudeFt?: number | null };
+type Fix = {
+  at: Coords;
+  track: number | null;
+  onGround: boolean;
+  altitudeFt?: number | null;
+  verticalFpm?: number | null;
+};
 
 const NEAR_KM = 60;
 const TIE_KM = 25;
 const GROUND_KM = 20;
 const LOW_FT = 10_000;
 const LOW_KM = 100;
+const RATE_FPM = 500;
 const UNKNOWN_SCORE = 1e6; // route without airport positions: accepted, but only as a last resort
 
 // Far from both airports, an aircraft in flight must be heading broadly towards the destination.
@@ -473,6 +502,24 @@ const nearAirport = (fix: Fix, o: Coords, d: Coords): boolean => {
   return !low || closest <= LOW_KM;
 };
 
+// The end of the route the aircraft is clearly at: within NEAR_KM of one airport and farther
+// than NEAR_KM from the other (null for short hops, where it is near both, or far from both).
+const endAtHand = (at: Coords, o: Coords, d: Coords): 'origin' | 'destination' | null => {
+  const [dist_o, dist_d] = [distanceKm(at, o), distanceKm(at, d)];
+  if (Math.min(dist_o, dist_d) >= NEAR_KM || Math.max(dist_o, dist_d) <= NEAR_KM) return null;
+  return dist_o < dist_d ? 'origin' : 'destination';
+};
+
+// Low and near one airport, the aircraft climbs if that airport is its origin and descends if it
+// is its destination. Level, high, grounded or unknown vertical rate: no evidence, so it passes.
+const phaseFits = (fix: Fix, o: Coords, d: Coords): boolean => {
+  const { altitudeFt, verticalFpm } = fix;
+  if (fix.onGround || altitudeFt == null || verticalFpm == null) return true;
+  if (altitudeFt >= LOW_FT || Math.abs(verticalFpm) < RATE_FPM) return true;
+  const end = endAtHand(fix.at, o, d);
+  return end === null || end === (verticalFpm > 0 ? 'origin' : 'destination');
+};
+
 // Extra distance flown via the aircraft's position compared with the direct leg (0 = on the
 // great circle), or null when the route cannot be this flight. Lower is a better fit.
 const routeEnds = (json: unknown): { o: Coords | null; d: Coords | null } => {
@@ -487,7 +534,7 @@ export function routeScore(json: unknown, fix: Fix | null): number | null {
   const { o, d } = routeEnds(json);
   if (!fix) return 0;
   if (!o || !d) return UNKNOWN_SCORE;
-  if (!nearAirport(fix, o, d)) return null;
+  if (!nearAirport(fix, o, d) || !phaseFits(fix, o, d)) return null;
   const detour = detourKm(o, d, fix.at);
   return detour <= distanceKm(o, d) * 0.3 + 100 && headsTowards(fix, o, d) ? detour : null;
 }
@@ -505,9 +552,47 @@ const closestRoute = (seen: unknown[], fix: Fix | null): unknown => {
   );
 };
 
-// The first fitting route (hexdb) stays unless a later one fits clearly better.
-const betterRoute = (found: FoundMeta, score: number | null): score is number =>
-  score !== null && (found.route === null || score + TIE_KM < found.routeScore);
+const icaoOf = (v: unknown): string => {
+  const a = record(v);
+  return (string(a?.icao_code) || string(a?.icao)).toUpperCase();
+};
+
+const routeAirports = (json: unknown): [unknown, unknown] => {
+  const route = record(hasAdsRoute(json) ? responseObject(json)?.flightroute : json);
+  return [route?.origin, route?.destination];
+};
+
+const hasIata = (v: unknown): boolean => {
+  const a = record(v);
+  return !!(string(a?.iata_code) || string(a?.iata));
+};
+
+const sameAirport = (a: unknown, b: unknown): boolean =>
+  icaoOf(a) !== '' && icaoOf(a) === icaoOf(b);
+
+// When two routes share one airport, the pair of airports where they differ.
+const differingEnds = (a: unknown, b: unknown): [unknown, unknown] | null => {
+  const [ao, ad] = routeAirports(a);
+  const [bo, bd] = routeAirports(b);
+  if (sameAirport(ao, bo) && !sameAirport(ad, bd)) return [ad, bd];
+  if (sameAirport(ad, bd) && !sameAirport(ao, bo)) return [ao, bo];
+  return null;
+};
+
+// Sources agree on one end but not the other, and the current route's other end is a small
+// field (no IATA code, e.g. hexdb's Mollis where adsbdb has Basel): the commercial airport wins.
+const replacesSmallField = (current: unknown, next: unknown): boolean => {
+  const ends = differingEnds(current, next);
+  return ends !== null && !hasIata(ends[0]) && hasIata(ends[1]);
+};
+
+// The first fitting route (hexdb) stays unless a later one fits clearly better or replaces a
+// small airfield.
+const betterRoute = (found: FoundMeta, score: number | null, json: unknown): score is number =>
+  score !== null &&
+  (found.route === null ||
+    score + TIE_KM < found.routeScore ||
+    replacesSmallField(found.route, json));
 
 const absorb = (
   found: FoundMeta,
@@ -518,7 +603,7 @@ const absorb = (
   if (hasAdsRoute(json) && found.airline === null) found.airline = json;
   if (hasRoute(json)) found.seen.push(json);
   const score = hasRoute(json) ? routeScore(json, at) : null;
-  if (betterRoute(found, score)) {
+  if (betterRoute(found, score, json)) {
     found.route = json;
     found.routeScore = score;
   }
@@ -563,10 +648,6 @@ const sourcesOf = (found: FoundMeta): string[] =>
 
 // ICAO codes from the raw answer: hexdb lacks some IATA codes, so display codes can differ
 // (BSL vs LFSB) for the same airport.
-const icaoOf = (v: unknown): string => {
-  const a = record(v);
-  return (string(a?.icao_code) || string(a?.icao)).toUpperCase();
-};
 const routeIcaoKey = (json: unknown): string => {
   const route = record(hasAdsRoute(json) ? responseObject(json)?.flightroute : json);
   return `${icaoOf(route?.origin)}>${icaoOf(route?.destination)}`;
@@ -605,6 +686,7 @@ const fixOf = (p: Plane): Fix | null =>
     track: p.track,
     onGround: p.onGround,
     altitudeFt: p.altitudeFt,
+    verticalFpm: p.verticalFpm,
   };
 
 const metaFrom = (original: FoundMeta, p: Plane): PlaneMeta => {
@@ -756,6 +838,102 @@ console.assert(
         destination: { latitude: 48.11, longitude: 16.57 },
       },
       { at: { lat: 47.67, lon: 7.52 }, track: 77, onGround: false, altitudeFt: 8000 },
+    ) !== null &&
+    // Phase of flight: descending near Zurich the route must end there, climbing it must start there.
+    routeScore(
+      {
+        origin: { latitude: 47.46, longitude: 8.55 },
+        destination: { latitude: 51.47, longitude: -0.45 },
+      },
+      {
+        at: { lat: 47.57, lon: 8.42 },
+        track: 137,
+        onGround: false,
+        altitudeFt: 3325,
+        verticalFpm: -1088,
+      },
+    ) === null &&
+    routeScore(
+      {
+        origin: { latitude: 51.47, longitude: -0.45 },
+        destination: { latitude: 47.46, longitude: 8.55 },
+      },
+      {
+        at: { lat: 47.57, lon: 8.42 },
+        track: 137,
+        onGround: false,
+        altitudeFt: 3325,
+        verticalFpm: -1088,
+      },
+    ) !== null &&
+    routeScore(
+      {
+        origin: { latitude: 47.46, longitude: 8.55 },
+        destination: { latitude: 51.47, longitude: -0.45 },
+      },
+      {
+        at: { lat: 47.57, lon: 8.42 },
+        track: 137,
+        onGround: false,
+        altitudeFt: 3325,
+        verticalFpm: 1500,
+      },
+    ) !== null &&
+    [200, -200].every(
+      verticalFpm =>
+        routeScore(
+          {
+            origin: { latitude: 47.46, longitude: 8.55 },
+            destination: { latitude: 51.47, longitude: -0.45 },
+          },
+          {
+            at: { lat: 47.57, lon: 8.42 },
+            track: 137,
+            onGround: false,
+            altitudeFt: 3325,
+            verticalFpm,
+          },
+        ) !== null &&
+        routeScore(
+          {
+            origin: { latitude: 51.47, longitude: -0.45 },
+            destination: { latitude: 47.46, longitude: 8.55 },
+          },
+          {
+            at: { lat: 47.57, lon: 8.42 },
+            track: 137,
+            onGround: false,
+            altitudeFt: 3325,
+            verticalFpm,
+          },
+        ) !== null,
+    ) &&
+    // Climbing out of Brussels: Entebbe to Brussels is the reverse leg, Brussels to Kigali is not.
+    routeScore(
+      {
+        origin: { latitude: 0.04, longitude: 32.44 },
+        destination: { latitude: 50.9, longitude: 4.48 },
+      },
+      {
+        at: { lat: 50.9, lon: 4.48 },
+        track: 100,
+        onGround: false,
+        altitudeFt: 3000,
+        verticalFpm: 512,
+      },
+    ) === null &&
+    routeScore(
+      {
+        origin: { latitude: 50.9, longitude: 4.48 },
+        destination: { latitude: -1.97, longitude: 30.14 },
+      },
+      {
+        at: { lat: 50.9, lon: 4.48 },
+        track: 100,
+        onGround: false,
+        altitudeFt: 3000,
+        verticalFpm: 512,
+      },
     ) !== null &&
     routeIcaoKey({ origin: { iata: null, icao: 'LFSB' }, destination: { icao: 'LOWW' } }) ===
       routeIcaoKey({
@@ -940,6 +1118,29 @@ console.assert(
     !routeSettled({ at: 0, origin: 'A', destination: 'B', unverified: true }, RETRY_MS * 2) &&
     !routeSettled({ at: 0 }, RETRY_MS * 2) &&
     routeSettled({ at: 0 }, 1000) &&
+    // hexdb's Mollis (no IATA code) where adsbdb has Basel for the same Vienna flight.
+    replacesSmallField(
+      { origin: { icao: 'LSZM', iata: null }, destination: { icao: 'LOWW', iata: 'VIE' } },
+      {
+        response: {
+          flightroute: {
+            origin: { icao_code: 'LFSB', iata_code: 'BSL' },
+            destination: { icao_code: 'LOWW', iata_code: 'VIE' },
+          },
+        },
+      },
+    ) &&
+    !replacesSmallField(
+      { origin: { icao: 'LFPG', iata: 'CDG' }, destination: { icao: 'LLBG', iata: 'TLV' } },
+      {
+        response: {
+          flightroute: {
+            origin: { icao_code: 'LFPG', iata_code: 'CDG' },
+            destination: { icao_code: 'MUHA', iata_code: 'HAV' },
+          },
+        },
+      },
+    ) &&
     routeState({ at: 0, checked: true }) === 'none' &&
     routeState() === 'pending' &&
     routeState({ at: 0, origin: 'A', destination: 'B', routeSource: 'adsbdb' }) === 'adsbdb' &&

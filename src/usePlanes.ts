@@ -11,6 +11,7 @@ import {
   parseRadius,
   parseSort,
   parseUnits,
+  pruneMetaMap,
   saveMetaMap,
   saveSnapshot,
   validCoords,
@@ -70,7 +71,7 @@ export function usePlanes(active: boolean) {
       const next: Record<string, PlaneMeta> = {};
       for (const item of found) if (item) next[item.hex] = item.meta;
       if (!Object.keys(next).length) return;
-      metaRef.current = { ...metaRef.current, ...next };
+      metaRef.current = pruneMetaMap({ ...metaRef.current, ...next }, Date.now());
       saveMetaMap(metaRef.current);
       setMeta(metaRef.current);
     },

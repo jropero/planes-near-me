@@ -90,10 +90,23 @@ function counter_hit(string $name): int {
     return $n;
 }
 
-// Deletes counters older than 10 minutes (about 1 in 50 requests).
+// Deletes expired state (about 1 in 50 requests): counters and locks after 10 minutes, negative
+// entries after 5, and cached answers once they are too old to be served even as stale copies.
 function cleanup_state(): void {
+    $max_age = [
+        'ip' => 600,
+        'budget' => 600,
+        'lock' => 600,
+        'neg' => 300,
+        'planes' => PLANES_STALE,
+        'meta' => META_STALE,
+    ];
+    $now = time();
     foreach (@scandir(state_dir()) ?: [] as $n) {
-        if (preg_match('/^(ip|budget|lock)-/', $n) === 1 && (int) @filemtime(state_file($n)) < time() - 600) {
+        if (preg_match('/^(ip|budget|lock|neg|planes|meta)-/', $n, $m) !== 1) {
+            continue;
+        }
+        if ((int) @filemtime(state_file($n)) < $now - $max_age[$m[1]]) {
             @unlink(state_file($n));
         }
     }
