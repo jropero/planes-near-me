@@ -119,10 +119,16 @@ button {
   margin: 16px var(--gutter) 0;
 }
 
-/* Pivot: big lowercase headers that loop, active first, the next ones peek in from the right. */
+/* Pivot: one endless strip of big lowercase headers; the next title peeks in from the right. */
 .views {
   overflow: hidden;
   padding-left: var(--gutter);
+  touch-action: pan-y;
+  user-select: none;
+}
+
+.views-window {
+  overflow: hidden;
 }
 
 .views-row {
@@ -130,14 +136,21 @@ button {
   display: flex;
   gap: 24px;
   width: max-content;
-  animation: pivot-slide 200ms ease-out;
+
+  /* Vars are set by useHeaderStrip: --head-x rests the active title at the left,
+     --head-k-next/prev scale the drag to one title span, --head-dur animates a jump. */
+  transform: translateX(
+    calc(
+      var(--head-x, 0px) + min(0px, var(--drag, 0px)) * var(--head-k-next, 0) +
+        max(0px, var(--drag, 0px)) * var(--head-k-prev, 0)
+    )
+  );
+  transition: transform var(--head-dur, 0ms) ease-out;
 }
 
-@keyframes pivot-slide {
-  from {
-    transform: translateX(40px);
-    opacity: 0.4;
-  }
+.views-copy {
+  display: flex;
+  gap: 24px;
 }
 
 .views button {
@@ -159,20 +172,45 @@ button {
   position: relative;
   flex: 1;
   min-height: 0;
-  display: flex;
-  overflow: auto hidden;
-  scroll-snap-type: x mandatory;
-  overscroll-behavior-x: contain;
-  scrollbar-width: none;
+  overflow: hidden;
+  touch-action: pan-y;
+  overscroll-behavior-x: none;
+}
+
+/* --drag, --side, .settling and .dragging are set on .app by src/pivot.ts */
+.settling .pane,
+.settling .views-row {
+  transition: transform 250ms ease-out;
+}
+
+/* The hook sets the header's target; during the pane slide it ignores the drag term. */
+.settling .views-row {
+  transform: translateX(var(--head-target, var(--head-x, 0)));
+}
+
+.dragging,
+.dragging * {
+  user-select: none;
+}
+
+/* A drag must win over a jump transition that has not timed out yet. */
+.dragging .views-row {
+  transition: none;
 }
 
 .pane {
-  flex: 0 0 100%;
-  min-width: 0;
+  position: absolute;
+  inset: 0;
   overflow-y: auto;
-  scroll-snap-align: start;
-  scroll-snap-stop: always;
+  touch-action: pan-y;
   padding: 8px var(--gutter) calc(112px + env(safe-area-inset-bottom));
+}
+
+/* The native Pivot keeps the incoming page hidden until the header arrives: only the active
+   pane's content is visible while dragging or settling. The arrival animation then reveals it. */
+.dragging .pane[inert] .pane-in,
+.settling .pane[inert] .pane-in {
+  visibility: hidden;
 }
 
 .turn {
@@ -180,10 +218,54 @@ button {
   animation: turnstile-in 250ms ease-out;
 }
 
+/* A jump forward swings the incoming pane in from the right instead. */
+.turn.turn-next {
+  transform-origin: right;
+  animation-name: turnstile-in-next;
+}
+
 @keyframes turnstile-in {
   from {
     transform: perspective(800px) rotateY(-70deg);
     opacity: 0;
+  }
+}
+
+@keyframes turnstile-in-next {
+  from {
+    transform: perspective(800px) rotateY(70deg);
+    opacity: 0;
+  }
+}
+
+/* Second beat of a pivot settle: the content nudges in from the travel direction and fades up. */
+.pane-body.arrive-a,
+.pane-body.arrive-b {
+  animation-duration: 240ms;
+  animation-timing-function: ease-out;
+  animation-delay: 40ms;
+  animation-fill-mode: both;
+}
+
+.pane-body.arrive-a {
+  animation-name: pane-arrive-a;
+}
+
+.pane-body.arrive-b {
+  animation-name: pane-arrive-b;
+}
+
+@keyframes pane-arrive-a {
+  from {
+    opacity: 0.15;
+    transform: translateX(var(--arrive-x, 16px));
+  }
+}
+
+@keyframes pane-arrive-b {
+  from {
+    opacity: 0.15;
+    transform: translateX(var(--arrive-x, 16px));
   }
 }
 
@@ -935,9 +1017,19 @@ button:disabled {
 
   .toast span,
   .turn,
+  .settling .pane,
+  .settling .views-row,
   .bar-menu,
-  .views-row {
+  .views-row,
+  .pane-body.arrive-a,
+  .pane-body.arrive-b {
     animation: none;
+  }
+
+  .views-row,
+  .settling .pane,
+  .settling .views-row {
+    transition: none;
   }
 
   .refresh span,
